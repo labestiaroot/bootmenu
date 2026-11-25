@@ -162,12 +162,18 @@ typedef struct {
     int value;  /* IN_TURN: detents (+ = clockwise) */
     int x, y;   /* touch: screen pixels (800 x 480) */
 } InputEvent;
+void panel_set_path(const char *path);       /* override /dev/subucom_spi0.1 (NULL/empty restores default) */
+void panel_reset(void);                      /* reset decoder/debounce state without clobbering path or fd */
 int panel_open(char *info, size_t infolen);  /* 0 = running */
 int panel_fd(void);                          /* -1 when closed */
+/* Decodes a single 128-byte RX frame (header 0x01 + CRC-16/X-25); returns event count, or -1 if invalid. */
+int panel_decode_frame(const uint8_t *frame, InputEvent *out, int max);
 /* Reads every frame that is ready (non-blocking) and appends decoded events; returns the count added. */
 int panel_poll(InputEvent *out, int max);
 void panel_close(void);                      /* SP-16: timer off, close. DJS-1000: the exchange keeps running */
 void panel_request_standby(void);            /* DJS-1000: asks the panel to put the unit in standby (POWER) */
+/* Sends HardMute + Standby ACK TX frames to the panel MCU, syncs, waits >= 8 ms, stops timer and closes fd. */
+int panel_standby_ack(char *info, size_t infolen);
 
 /* ---- graphics (gfx.c) ----------------------------------------------------------------------------------------- */
 typedef enum { FONT_TITLE, FONT_NAME, FONT_BODY, FONT_HINT, FONT_CHIP, FONT_ICON, FONT_SPLASH, FONT_HERO } FontId;

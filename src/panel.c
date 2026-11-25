@@ -1,16 +1,19 @@
-/* The panel MCU link /dev/subucom_spi0.1: 128-byte RX frames with buttons, encoder counters and the LCD touch.
+/* The panel MCU link /dev/subucom_spi0.1: 128-byte RX frames with buttons, encoder counters, power key and touch.
  *
  * Both units: header byte 0 = 0x01, CRC-16/X-25 over bytes 0..123 stored little-endian at 124; buttons: byte 1 bit 1 =
- * SELECT push, bit 2 = BACK, bit 3 = HOME; byte 2 bit 3 = PLAY. The driver keeps one transfer timer per device and
- * refuses bits/bytes with EBUSY while it runs, and the official application leaves it on.
+ * SELECT push, bit 2 = BACK, bit 3 = HOME; byte 2 bit 3 = PLAY; POWER: byte 5 bit 4, active-LOW (1 = idle, 0 = pressed).
+ * The driver keeps one transfer timer per device and refuses bits/bytes with EBUSY while it runs, and the official
+ * application leaves it on.
  *
  * SP-16, as the freesp16 app uses it, written from the sp16-emulator's public documentation (panel_map.py,
  * hardware_stub.c), never from firmware code:
  *   - SELECT encoder: cumulative big-endian 16-bit counter at 0x3c (+ = clockwise); knob 1 at 0x30;
+ *   - POWER button: byte 5 bit 4 active-LOW, debounced over 17 frames (~51 ms) after idle;
  *   - LCD touch: raw big-endian X at 0x2c, Y at 0x2e, contact inside X 45..967 / Y 45..908, (0, 0) = released;
  *     screen = round((940 - rawX) * 720 / 868) + 40, round((rawY - 87) * 405 / 779) + 29;
  *   - open() turns the timer off, sets the link up, turns it on; close() turns it off again (confirmed on hardware).
- *     No TX (lamp) frame is ever sent.
+ *     Standby handshake sends 128-byte TX 0x02 frames (HardMute=1, sync, Standby=1) via REQ_MESSAGE, waits >= 8 ms,
+ *     then stops the timer and closes the device.
  *
  * DJS-1000, the layout seen on its panel link:
  *   - 16-bit counters little-endian as read: the rotary selector at 0x14, knob 1 at 0x08; touch X at 0x5e, Y at 0x60;
@@ -23,6 +26,7 @@
  *     the raw values of each touch are logged for that).
  *
  * Cost: one CRC over 124 bytes and a few compares per frame, on the menu's own thread between frames. */
+#define _GNU_SOURCE
 #include "bm.h"
 
 #include <errno.h>
@@ -32,10 +36,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <time.h>
 #include <unistd.h>
 
 #define PANEL_PATH "/dev/subucom_spi0.1"
 #define FRAME 128
+#define POWER_DEBOUNCE_FRAMES 17
 
 enum {
     REQ_MESSAGE = 0x40107000UL, REQ_SET_TIMER = 0x40017001UL, REQ_GET_TIMER = 0x80017001UL,
@@ -44,11 +50,21 @@ enum {
     REQ_SET_ENDIAN = 0x40017009UL,
 };
 
+struct subucom_ioc_transfer {
+    uint8_t  multi_id;
+    uint8_t  _reserved;
+    uint8_t  part_id;
+    uint8_t  part_num;
+    uint32_t bytes;
+    uint64_t tx_buf;
+};
+typedef char subucom_ioc_size_check[sizeof(struct subucom_ioc_transfer) == 16 ? 1 : -1];
+
 typedef struct {
     int big_endian;            /* counters and touch as big-endian words (SP-16) or little-endian (DJS-1000) */
     int selector, knob1;       /* offsets of the two counters that move the selection */
     int touch_x, touch_y;
-    int power_byte, power_bit; /* power_byte 0: no POWER in the frame */
+    int power_byte, power_bit; /* power_byte 0: SP-16 debounced RX[5] bit 4 path */
     uint32_t interval_ms;
     int take_over;             /* 1: a running link set up as wanted is used as it is, and left running on close */
     int lamps_off;             /* 1: send one frame with every lamp off and the outputs muted */
@@ -57,6 +73,8 @@ typedef struct {
 static const Layout SP16 = {1, 0x3c, 0x30, 0x2c, 0x2e, 0, 0, 3, 0, 0};
 static const Layout DJS1000 = {0, 0x14, 0x08, 0x5e, 0x60, 5, 0x10, 2, 1, 1};
 
+static char panel_path_buf[256];
+
 static struct {
     int fd;
     const Layout *l;
@@ -64,10 +82,37 @@ static struct {
     uint16_t selector, knob1;
     uint8_t buttons[7];     /* bytes 0..6 of the previous frame */
     int touch_down, touch_good, last_rx, last_ry, tx, ty;
+    int power_level, power_count, power_up_seen;
     long frames, bad;
     uint8_t txf[FRAME];
     int standby;
-} P = {-1, &SP16, 0, 0, 0, {0}, 0, 0, 0, 0, 0, 0, 0, 0, {0}, 0};
+} P = {-1, &SP16, 0, 0, 0, {0}, 0, 0, 0, 0, 0, 0, -1, 0, 0, 0, 0, {0}, 0};
+
+static const char *panel_path_get(void) {
+    return panel_path_buf[0] ? panel_path_buf : PANEL_PATH;
+}
+
+void panel_set_path(const char *path) {
+    if (path && *path) snprintf(panel_path_buf, sizeof panel_path_buf, "%s", path);
+    else panel_path_buf[0] = '\0';
+}
+
+void panel_reset(void) {
+    P.have = 0;
+    P.selector = 0;
+    P.knob1 = 0;
+    memset(P.buttons, 0, sizeof P.buttons);
+    P.touch_down = 0;
+    P.touch_good = 0;
+    P.last_rx = 0;
+    P.last_ry = 0;
+    P.tx = 0;
+    P.ty = 0;
+    P.power_level = -1;
+    P.power_count = 0;
+    P.power_up_seen = 0;
+    P.standby = 0;
+}
 
 static uint16_t crc_x25(const uint8_t *d, int n) {
     uint16_t crc = 0xffff;
@@ -85,12 +130,6 @@ static int step(int fd, const char *what, unsigned long req, void *arg, char *in
 }
 
 /* DJS-1000: the frame the menu leaves on the link (the driver repeats the last one it was given). */
-struct transfer {
-    uint8_t multi_id, reserved, part_id, part_num;
-    uint32_t bytes;
-    uint64_t tx_buf;
-};
-
 static void send_frame(void) {
     memset(P.txf, 0, sizeof P.txf); /* bytes 1..0x6b: every lamp off */
     P.txf[0] = 0x02;
@@ -98,11 +137,11 @@ static void send_frame(void) {
     P.txf[0x6d] = 0x04;
     uint16_t c = crc_x25(P.txf, 124);
     P.txf[124] = (uint8_t)c, P.txf[125] = (uint8_t)(c >> 8);
-    struct transfer t;
+    struct subucom_ioc_transfer t;
     memset(&t, 0, sizeof t);
     t.part_num = 1;
     t.bytes = FRAME;
-    t.tx_buf = (uintptr_t)P.txf;
+    t.tx_buf = (uint64_t)(uintptr_t)P.txf;
     if (ioctl(P.fd, REQ_MESSAGE, &t) != 0) bm_log("panel: tx frame: %s", strerror(errno));
 }
 
@@ -115,36 +154,46 @@ static int running_as_wanted(int fd, const Layout *l) {
            iv == l->interval_ms;
 }
 
-int panel_open(char *info, size_t infolen) {
-    P.l = unit()->id == UNIT_DJS1000 ? &DJS1000 : &SP16;
-    int fd = open(PANEL_PATH, O_RDWR | O_NONBLOCK | O_CLOEXEC);
-    if (fd < 0) {
-        snprintf(info, infolen, "panel: cannot open %s: %s", PANEL_PATH, strerror(errno));
-        return -1;
-    }
+static int configure_device(int fd, uint32_t interval_ms, int turn_on, char *info, size_t infolen) {
     uint16_t bits = 32;
     uint8_t endian = 1, off = 0, on = 1;
-    uint32_t bytes = FRAME, interval = P.l->interval_ms;
+    uint32_t bytes = FRAME;
+    if (step(fd, "timer off", REQ_SET_TIMER, &off, info, infolen) ||
+        step(fd, "set bits", REQ_SET_BITS, &bits, info, infolen) ||
+        step(fd, "set endian", REQ_SET_ENDIAN, &endian, info, infolen) ||
+        step(fd, "set bytes", REQ_SET_BYTES, &bytes, info, infolen) ||
+        step(fd, "set interval", REQ_SET_INTERVAL, &interval_ms, info, infolen))
+        return -1;
+    if (turn_on && step(fd, "timer on", REQ_SET_TIMER, &on, info, infolen)) return -1;
+    return 0;
+}
+
+int panel_open(char *info, size_t infolen) {
+    P.l = unit()->id == UNIT_DJS1000 ? &DJS1000 : &SP16;
+    const char *path = panel_path_get();
+    int fd = open(path, O_RDWR | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) {
+        snprintf(info, infolen, "panel: cannot open %s: %s", path, strerror(errno));
+        return -1;
+    }
+    uint8_t endian = 1, on = 1;
+    uint32_t interval = P.l->interval_ms;
     int taken = P.l->take_over && running_as_wanted(fd, P.l);
     if (taken) {
         (void)ioctl(fd, REQ_SET_ENDIAN, &endian);
-    } else if (step(fd, "timer off", REQ_SET_TIMER, &off, info, infolen) ||
-               step(fd, "set bits", REQ_SET_BITS, &bits, info, infolen) ||
-               step(fd, "set endian", REQ_SET_ENDIAN, &endian, info, infolen) ||
-               step(fd, "set bytes", REQ_SET_BYTES, &bytes, info, infolen) ||
-               step(fd, "set interval", REQ_SET_INTERVAL, &interval, info, infolen)) {
+    } else if (configure_device(fd, interval, 0, info, infolen) != 0) {
         close(fd);
         return -1;
     }
     P.fd = fd;
-    P.have = 0;
+    panel_reset();
     if (P.l->lamps_off) send_frame();
     if (!taken && step(fd, "timer on", REQ_SET_TIMER, &on, info, infolen)) {
         close(fd);
         P.fd = -1;
         return -1;
     }
-    snprintf(info, infolen, "panel: %s ok (%s, %s, bits=32 order=1 bytes=128 interval=%u, %s)", PANEL_PATH,
+    snprintf(info, infolen, "panel: %s ok (%s, %s, bits=32 order=1 bytes=128 interval=%u, %s)", path,
              unit()->name, taken ? "taken over running" : "set up", (unsigned)interval,
              P.l->lamps_off ? "lamps off and outputs muted" : "RX only");
     return 0;
@@ -183,6 +232,25 @@ static int decode(const uint8_t *f, InputEvent *out, int n, int max) {
     memcpy(P.buttons, f, sizeof P.buttons);
     P.have = 1;
 
+    /* SP-16: physical POWER button is RX[5] bit 4, active-LOW (1 = released, 0 = pressed); ignore initial pressed state. */
+    if (!l->power_byte) {
+        int pwr_level = (f[5] >> 4) & 1;
+        if (pwr_level != P.power_level) {
+            P.power_level = pwr_level;
+            P.power_count = 1;
+        } else if (P.power_count < POWER_DEBOUNCE_FRAMES) {
+            P.power_count++;
+        }
+        if (P.power_count >= POWER_DEBOUNCE_FRAMES) {
+            if (pwr_level == 1) {
+                P.power_up_seen = 1;
+            } else if (P.power_up_seen) {
+                P.power_up_seen = 0;
+                n = add(out, n, max, IN_POWER, 0, 0, 0);
+            }
+        }
+    }
+
     int rx = word(f + l->touch_x), ry = word(f + l->touch_y);
     int inside = rx >= 45 && rx <= 967 && ry >= 45 && ry <= 908;
     if (!inside) {
@@ -202,6 +270,13 @@ static int decode(const uint8_t *f, InputEvent *out, int n, int max) {
         n = add(out, n, max, IN_TOUCH_DOWN, 0, x, y);
     }
     return n;
+}
+
+int panel_decode_frame(const uint8_t *frame, InputEvent *out, int max) {
+    if (!frame || frame[0] != 0x01 ||
+        crc_x25(frame, 124) != (uint16_t)(frame[124] | (frame[125] << 8)))
+        return -1;
+    return decode(frame, out, 0, max);
 }
 
 int panel_poll(InputEvent *out, int max) {
@@ -230,6 +305,78 @@ void panel_request_standby(void) {
     P.standby = 1;
     send_frame();
     bm_log("panel: standby requested");
+}
+
+static int send_tx_frame(int fd, uint8_t hard_mute, uint8_t standby_ack, char *info, size_t infolen) {
+    uint8_t tx[FRAME];
+    memset(tx, 0, sizeof tx);
+    tx[0] = 0x02;
+    tx[102] = hard_mute ? 1 : 0;
+    tx[103] = standby_ack ? 1 : 0;
+    tx[104] = 0;
+    tx[110] = 4;
+    tx[119] = 0xAA;
+    uint16_t crc = crc_x25(tx, 124);
+    tx[124] = (uint8_t)(crc & 0xff);
+    tx[125] = (uint8_t)((crc >> 8) & 0xff);
+
+    struct subucom_ioc_transfer xfer = {
+        .multi_id = 0,
+        ._reserved = 0,
+        .part_id = 0,
+        .part_num = 1,
+        .bytes = FRAME,
+        .tx_buf = (uint64_t)(uintptr_t)tx
+    };
+    if (ioctl(fd, REQ_MESSAGE, &xfer) != 0) {
+        snprintf(info, infolen, "panel: REQ_MESSAGE (hard_mute=%u standby=%u) failed: %s",
+                 (unsigned)tx[102], (unsigned)tx[103], strerror(errno));
+        return -1;
+    }
+    return 0;
+}
+
+int panel_standby_ack(char *info, size_t infolen) {
+    if (unit()->id == UNIT_DJS1000 && P.fd >= 0) {
+        sync();
+        panel_request_standby();
+        snprintf(info, infolen, "panel: DJS-1000 standby requested on %s", panel_path_get());
+        return 0;
+    }
+    const char *path = panel_path_get();
+    int fd = P.fd;
+    if (fd < 0) {
+        fd = open(path, O_RDWR | O_CLOEXEC);
+        if (fd < 0) {
+            snprintf(info, infolen, "panel: cannot open %s: %s", path, strerror(errno));
+            return -1;
+        }
+        if (configure_device(fd, 3, 1, info, infolen) != 0) {
+            close(fd);
+            return -1;
+        }
+    }
+
+    uint8_t off = 0;
+    if (send_tx_frame(fd, 1, 0, info, infolen) != 0) goto fail;
+    sync();
+    if (send_tx_frame(fd, 1, 1, info, infolen) != 0) goto fail;
+
+    /* Hold timer active >= 8 ms so the MCU polls and consumes the standby TX frame before timer off. */
+    struct timespec ts = {0, 12000000L};
+    while (nanosleep(&ts, &ts) == -1 && errno == EINTR) {}
+
+    (void)ioctl(fd, REQ_SET_TIMER, &off);
+    close(fd);
+    if (fd == P.fd) P.fd = -1;
+    snprintf(info, infolen, "panel: standby ACK sent to %s (HardMute=1, Standby=1, timer off)", path);
+    return 0;
+
+fail:
+    (void)ioctl(fd, REQ_SET_TIMER, &off);
+    close(fd);
+    if (fd == P.fd) P.fd = -1;
+    return -1;
 }
 
 void panel_close(void) {
