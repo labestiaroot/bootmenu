@@ -623,9 +623,19 @@ launch_app() {
       [ -n "$APP_GUI" ] && set -- "$@" "$APP_GUI" /root/gui
       if [ $# -gt 0 ]; then
         # shellcheck disable=SC2086
+        if [ "$BM_SCRIPT" = 1 ]; then
+          set -- "$@" -- $RUN_PFX /bin/sh "$APP_EXE"
+        else
+          set -- "$@" -- $RUN_PFX "$APP_EXE"
+        fi
+        # shellcheck disable=SC2086
         exec unshare -m sh -c 'while [ "$1" != -- ]; do mount -o bind "$1" "$2" || exit 97; shift 2; done; shift
-          exec "$@"' sh "$@" -- $RUN_PFX "$APP_EXE" $BM_ARGS
+          exec "$@"' sh "$@" $BM_ARGS
       fi
+    fi
+    if [ "$BM_SCRIPT" = 1 ]; then
+      # shellcheck disable=SC2086
+      exec $RUN_PFX /bin/sh "$APP_EXE" $BM_ARGS
     fi
     # shellcheck disable=SC2086
     exec $RUN_PFX "$APP_EXE" $BM_ARGS
@@ -685,7 +695,7 @@ run_menu() {
 load_choice() {
   BM_KIND=""; BM_ID=""; BM_NAME=""; BM_SOURCE=""; BM_EXE=""; BM_DIR=""; BM_ARGS=""; BM_DATA=""; BM_CONF=""
   BM_PREFIX=""; BM_RUN_FROM=""; BM_SIZE=""; BM_MTIME=""; BM_ENCRYPTED=""; BM_OFFICIAL_BUILD=""; BM_GUI=""
-  BM_UNIT=""; BM_AS_OFFICIAL=""; BM_PRELOAD=""; BM_OFFICIAL_MD5=""; BM_ENV_COUNT=0
+  BM_UNIT=""; BM_AS_OFFICIAL=""; BM_PRELOAD=""; BM_OFFICIAL_MD5=""; BM_ENV_COUNT=0; BM_SCRIPT=""
   . "$STAGE/choice.sh"
 }
 
