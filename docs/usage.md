@@ -13,6 +13,7 @@
   apps/mymod/         the official software with a library of its own loaded first (docs/apps.md)
   apps/other/...      more programs, one folder each
   bootmenu.conf       optional menu settings
+  SP16_SAFE_MODE      optional empty file (or bootmenu.disable) to bypass the boot menu
   bootmenu.log        written by the menu: what it found, what it started, and any error
 ```
 
@@ -41,6 +42,8 @@ cold_boot_wait_s=25 # seconds to wait for cold-boot startup (apl_start); 0 = off
 - **The GPU cannot draw:** the menu is drawn by the CPU instead, a little slower to move but the same to use.
 - **The screen cannot be used:** the default entry starts without the menu (or the official software). An entry
   that cannot start on the unit is never the default.
+- **Safe mode (`SP16_SAFE_MODE` or `bootmenu.disable`):** creating either file at the root of the stick bypasses the
+  boot menu and leaves the official software untouched (logged in `bootmenu.log`).
 
 ## The DJS-1000
 
