@@ -17,12 +17,25 @@ All notable changes to this project are listed here. The format follows
 - `env=` lines in an app's settings, with `${STICK}` and `${APP_DIR}`, and `BOOTMENU_UNIT` for every program.
 - A screen drawn by the CPU (`--render cpu`) when the GPU cannot draw the menu. On the DJS-1000
   it comes right after the framebuffer, since the GPU's X11 window stays black there.
+- Physical POWER button handling with Sub-MCU Standby ACK handshake: pressing POWER/STANDBY exits the menu with
+  `rc=9` and halts cleanly without restarting the official software.
+- Rescue safe mode flag on the USB stick: creating `SP16_SAFE_MODE` or `bootmenu.disable` at the root of the stick
+  bypasses the boot menu and leaves the official software untouched.
+- Configurable cold-boot wait (`cold_boot_wait_s=25`, `0 = off`) in `bootmenu.conf` to wait for stock `apl_start`
+  before taking over, returning immediately on hot-plug.
+- Optional resistive touchscreen calibration override (`touch_cal=rawLeft,rawRight,rawTop,rawBottom`) in
+  `bootmenu.conf`.
 
 ### Fixed
 - The X server's cursor no longer shows over the menu or the programs it starts.
 - When the menu's last screen fallback crashes instead of failing, the default entry still starts without a screen.
 - Ejecting the stick from the official software no longer waits about 10 s: the session keeps nothing open on it.
   The official software's own output is no longer written to `bootmenu.log`.
+- Stage `ctl update` uploads and unpacked embedded apps in the 128 MB `$STAGE/run` RAM disk instead of the small
+  `/tmp` filesystem.
+- Bind Dropbear explicitly to IPv4 (`0.0.0.0:<port>` when no address is given), scope SSH teardown to
+  `$STAGE/dropbear.pid`, and match `/proc/mounts` paths literally with `grep -qF`.
+- Fix POSIX `sh` / BusyBox `ash` multi-pattern key matching in `read_conf()` when `|`-separated patterns are passed.
 
 ## [1.1.0] - 2026-11-24
 
