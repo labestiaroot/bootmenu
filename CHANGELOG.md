@@ -21,8 +21,6 @@ All notable changes to this project are listed here. The format follows
   `rc=9` and halts cleanly without restarting the official software.
 - Rescue safe mode flag on the USB stick: creating `SP16_SAFE_MODE` or `bootmenu.disable` at the root of the stick
   bypasses the boot menu and leaves the official software untouched.
-- Configurable cold-boot wait (`cold_boot_wait_s=25`, `0 = off`) in `bootmenu.conf` to wait for stock `apl_start`
-  before taking over, returning immediately on hot-plug.
 - Optional resistive touchscreen calibration override (`touch_cal=rawLeft,rawRight,rawTop,rawBottom`) in
   `bootmenu.conf`.
 
