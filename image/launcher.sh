@@ -1250,8 +1250,11 @@ CTL
 
   # 5) Copy the embedded apps out of the image while the menu is already up (the hook unmounts it when we return).
   #    128 MB RAM disk first; if that fails, /tmp, else onto the stick (bootmenu-cache/), linked into place.
-  grep -qF " $STAGE/run tmpfs " /proc/mounts 2>/dev/null \
-    || { mkdir -p "$STAGE/run" 2>/dev/null && mount -t tmpfs -o size=128m,mode=0755 tmpfs "$STAGE/run" 2>/dev/null; } || true
+  if ! grep -qF " $STAGE/run tmpfs " /proc/mounts 2>/dev/null; then
+    if mkdir -p "$STAGE/run" 2>/dev/null && mount -t tmpfs -o size=128m,mode=0755 tmpfs "$STAGE/run" 2>/dev/null; then
+      echo "autoexec.sh: RAM disk for apps: $STAGE/run (128m)"
+    fi
+  fi
   for d in "$SELF_DIR"/apps/*/; do
     [ -d "$d" ] || continue
     id=$(basename "$d")
