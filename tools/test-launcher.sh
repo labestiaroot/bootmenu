@@ -268,7 +268,7 @@ case " $* " in
     echo "WRAPPER_X11_CRASH" >> /tmp/wrapper.log
     exit 139
     ;;
-  *" --render cpu "*" --fallback "*|*" --fallback "*" --render cpu "*)
+  *" --render cpu --fallback "*|*" --render cpu "*" --fallback "*)
     echo "WRAPPER_CPU_CRASH" >> /tmp/wrapper.log
     exit 139
     ;;
@@ -338,6 +338,7 @@ esac
 exit 9
 PWRSTUB
 chmod 0755 /tmp/iso_pwr/bootmenu
+rm -f $B/poweroff $B/halt
 printf '#!/bin/sh\necho "$0" > /tmp/poweroff.called\n' > $B/poweroff
 cp $B/poweroff $B/halt
 chmod 0755 $B/poweroff $B/halt
@@ -358,6 +359,8 @@ pidof EP085_Main_R >/dev/null && { echo "FAIL rc=9 restarted official software";
   && echo "PASS rc=9 stopped dropbear.pid" || { echo "FAIL rc=9 left dropbear.pid running"; fail=1; }
 [ -f /tmp/poweroff.called ] && echo "PASS rc=9 invoked poweroff/halt" || { echo "FAIL rc=9 did not invoke poweroff/halt"; fail=1; }
 rm -rf /tmp/iso_crash /tmp/iso_pwr /tmp/wrapper.log /tmp/poweroff.called $B/poweroff $B/halt
+ln -sf /work/bin/busybox $B/poweroff
+ln -sf /work/bin/busybox $B/halt
 
 echo "--- http=1 status bridge and CGI endpoints"
 stop_runner_clean
