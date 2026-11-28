@@ -48,11 +48,13 @@ SELF_DIR="$2"
 STAGE=/tmp/bootmenu
 LOG="${USB:-/tmp}/bootmenu.log"
 
-# Rotate bootmenu.log once per fresh boot session (skip if an earlier runner still owns the session).
-if [ -n "$USB" ] && [ -d "$USB" ]; then
+# Rotate bootmenu.log once per fresh boot session when a prior launcher session exists (skip active runner or 1-line pre-hook).
+if [ -n "$USB" ] && [ -d "$USB" ] && [ -f "$LOG" ]; then
   _active_pid=$(cat "$STAGE/runner.pid" 2>/dev/null)
   if [ -z "$_active_pid" ] || ! kill -0 "$_active_pid" 2>/dev/null; then
-    [ -f "$LOG" ] && mv -f "$LOG" "${LOG%.log}.prev.log" 2>/dev/null || true
+    if grep -qF 'autoexec.sh (Boot menu) starting' "$LOG" 2>/dev/null; then
+      mv -f "$LOG" "${LOG%.log}.prev.log" 2>/dev/null || true
+    fi
   fi
 fi
 
