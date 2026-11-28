@@ -48,6 +48,14 @@ SELF_DIR="$2"
 STAGE=/tmp/bootmenu
 LOG="${USB:-/tmp}/bootmenu.log"
 
+# Rotate bootmenu.log once per fresh boot session (skip if an earlier runner still owns the session).
+if [ -n "$USB" ] && [ -d "$USB" ]; then
+  _active_pid=$(cat "$STAGE/runner.pid" 2>/dev/null)
+  if [ -z "$_active_pid" ] || ! kill -0 "$_active_pid" 2>/dev/null; then
+    [ -f "$LOG" ] && mv -f "$LOG" "${LOG%.log}.prev.log" 2>/dev/null || true
+  fi
+fi
+
 {
   echo "==================================================================="
   echo "autoexec.sh (Boot menu) starting   $(date 2>/dev/null)"
@@ -64,7 +72,11 @@ LOG="${USB:-/tmp}/bootmenu.log"
 
   # The previous session's log lines that were still in RAM when its stick was pulled (the runner copies them every 5 s).
   off=$(cat "$STAGE/run.log.off" 2>/dev/null)
-  size=$(wc -c < "$STAGE/run.log" 2>/dev/null)
+  if [ -f "$STAGE/run.log" ]; then
+    size=$(wc -c < "$STAGE/run.log" 2>/dev/null)
+  else
+    size=0
+  fi
   if [ "${size:-0}" -gt "${off:-0}" ]; then
     echo "--- the previous session's last lines:"
     tail -c +$((${off:-0} + 1)) "$STAGE/run.log"
