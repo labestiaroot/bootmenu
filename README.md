@@ -18,13 +18,16 @@ choose what the unit runs: its official software, or community software from the
 - **Built for the hardware.** It starts while the official software is still shutting down and draws on the GPU,
   so the menu is on screen quickly and reacts immediately to the SELECT encoder. Without a working GPU it draws on the CPU instead.
 - **Remembers your choice.** The last app you started becomes the default and starts on its own after a short
-  countdown.
+  countdown (or immediately with `autostart=1`).
+- **Safe hardware controls & rescue mode.** Supports the physical **POWER/STANDBY** button handshake (`rc=9`),
+  an `SP16_SAFE_MODE` / `bootmenu.disable` bypass file on the stick, and an optional SSH (`ctl`) + read-only HTTP
+  `:8080` status bridge for development.
 
 ## Install
 
-1. Download `autoexec.bin` from the [latest release](../../releases/latest).
+1. Download `autoexec.bin` from the [latest release](../../releases/latest) (or build from source below).
 2. Copy it to the root of a FAT32 USB stick, together with the software you want to run.
-3. Plug the stick into the SP-16 or the DJS-1000 while it is on.
+3. On the **SP-16**, plug the stick in **after** the official software has finished booting.
 
 | Control | Action |
 |---|---|
@@ -32,15 +35,18 @@ choose what the unit runs: its official software, or community software from the
 | Push **SELECT** or **PLAY** | start |
 | **BACK** | go to the official software (twice: start it) |
 | **HOME** | look for apps on the stick again |
+| **POWER / STANDBY** | clean hardware shutdown |
 | Touch a row | start it |
 
-Settings (default app, countdown) go in an optional `bootmenu.conf` on the stick: see [docs/usage.md](docs/usage.md).
+Full settings (`bootmenu.conf`, `autostart`, supervisor/guardian patterns, SSH `ctl`, HTTP `:8080`) are documented in
+**[USAGE.md](USAGE.md)** (mirrored in [docs/usage.md](docs/usage.md)).
 
 ## Community software
 
-The menu lists every program built for the unit (32-bit ARM, armel, glibc 2.13) that it finds in the stick's root
-folder or in `apps/`. Programs can show their own name, version and icon. [docs/apps.md](docs/apps.md) explains how
-to make your software appear.
+The menu lists every compatible program it finds in the stick's root folder or in `apps/`: 32-bit ARM **armel**
+(`glibc 2.13` or older), static **armhf** (`musl -static`, no `PT_INTERP`), encrypted `.enc` binaries, and folder apps
+with explicit POSIX `#!/bin/sh` launcher scripts (`exe=` in `app.ini`). Programs can show their own name, version,
+and icon. [docs/apps.md](docs/apps.md) and [USAGE.md](USAGE.md) explain how to package and configure apps.
 
 ## Building
 
