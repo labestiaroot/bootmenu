@@ -42,6 +42,24 @@ int main(int argc, char **argv) {
 C
 printf 'int main(void) { return 3; }\n' > "$work/crashy.c"
 
+# The standby handoff (docs/apps.md): writes the receipt it was given (unless asked not to), then exits with 76.
+cat > "$work/saver.c" <<'C'
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+int main(int argc, char **argv) {
+    const char *r = getenv("BOOTMENU_STANDBY_READY");
+    printf("SAVER receipt=%s\n", r && *r ? r : "-");
+    fflush(stdout);
+    if (!(argc > 1 && !strcmp(argv[1], "noreceipt")) && r && *r) {
+        FILE *f = fopen(r, "w");
+        if (!f) { printf("SAVER could not write the receipt\n"); return 1; }
+        fclose(f);
+    }
+    return 76;
+}
+C
+
 # The stand-in official application: where it runs and what /root/data holds for it.
 cat > "$work/fakefw.c" <<'C'
 #include <stdio.h>
@@ -81,6 +99,8 @@ export PATH=$B
 fail=0
 check() { if grep -q "$2" "$3"; then echo "PASS $1"; else echo "FAIL $1 (no '$2' in $3)"; fail=1; fi; }
 wait_for() { i=0; while ! grep -q "$1" "$2" 2>/dev/null && [ $i -lt ${3:-30} ]; do sleep 1; i=$((i+1)); done; }
+# wait_more PATTERN FILE N [S]: until PATTERN is in FILE more than N times
+wait_more() { i=0; while [ "$(grep -c "$1" "$2" 2>/dev/null)" -le "$3" ] && [ $i -lt ${4:-30} ]; do sleep 1; i=$((i+1)); done; }
 
 # the unit: a official app, its settings in /root/data, its screen resources in /root/gui
 mkdir -p /root/pdj /root/data /root/gui/Resource
@@ -97,6 +117,7 @@ S=/stick
 mkdir -p $S && mknod /dev/fakestick b 7 200 && mount -t tmpfs /dev/fakestick $S
 export BOOTMENU_MOUNT_MODE=global
 cp /work/apps/crashy $S/crashy
+cp /work/apps/saver $S/saver
 cp /work/apps/secret.enc $S/secret.enc
 cp /work/apps/my_fw $S/my_fw
 mkdir -p $S/my_fw-gui/Resource         # only what differs: one changed file, one new one
@@ -124,20 +145,20 @@ check "SP16_SAFE_MODE bypasses launcher" "safe mode flag present" $S/bootmenu.lo
   || { echo "FAIL safe mode modified official app or started runner"; fail=1; }
 rm -f $S/SP16_SAFE_MODE $S/bootmenu.log
 
-printf '# comment\r\ndefault=hello\r\nssh=0\r\nssh_ip=10.20.30.40\r\nssh_netmask=255.255.0.0\r\nautostart=1\r\nhttp=1\r\nhttp_port=8081\r\nunrelated=skip\r\n' > /tmp/rc_multi.conf
+printf '# comment\r\ndefault=hello\r\nssh=0\r\nssh_ip=10.20.30.40\r\nssh_netmask=255.255.0.0\r\nautostart=1\r\nhttp=1\r\nhttp_port=8081\r\nwait_official=0\r\nunrelated=skip\r\n' > /tmp/rc_multi.conf
 sed -n '/^read_conf()/,/^}/p' /work/iso/launcher.sh > /tmp/rc_fn.sh
 rc_out=$(
-  unset BOOTMENU_DEFAULT BOOTMENU_SSH BOOTMENU_SSH_IP BOOTMENU_SSH_NETMASK BOOTMENU_AUTOSTART BOOTMENU_HTTP BOOTMENU_HTTP_PORT BOOTMENU_UNRELATED
+  unset BOOTMENU_DEFAULT BOOTMENU_SSH BOOTMENU_SSH_IP BOOTMENU_SSH_NETMASK BOOTMENU_AUTOSTART BOOTMENU_HTTP BOOTMENU_HTTP_PORT BOOTMENU_WAIT_OFFICIAL BOOTMENU_UNRELATED
   . /tmp/rc_fn.sh
-  read_conf /tmp/rc_multi.conf BOOTMENU_ 'ssh*|autostart|http|http_port'
-  printf 'SSH=%s IP=%s MASK=%s AUTO=%s HTTP=%s HPORT=%s DEF=%s UNREL=%s\n' \
+  read_conf /tmp/rc_multi.conf BOOTMENU_ 'ssh*|autostart|http|http_port|wait_official'
+  printf 'SSH=%s IP=%s MASK=%s AUTO=%s HTTP=%s HPORT=%s WOFF=%s DEF=%s UNREL=%s\n' \
     "${BOOTMENU_SSH:-}" "${BOOTMENU_SSH_IP:-}" "${BOOTMENU_SSH_NETMASK:-}" \
     "${BOOTMENU_AUTOSTART:-}" "${BOOTMENU_HTTP:-}" "${BOOTMENU_HTTP_PORT:-}" \
-    "${BOOTMENU_DEFAULT:-UNSET}" "${BOOTMENU_UNRELATED:-UNSET}"
+    "${BOOTMENU_WAIT_OFFICIAL:-}" "${BOOTMENU_DEFAULT:-UNSET}" "${BOOTMENU_UNRELATED:-UNSET}"
 )
 rm -f /tmp/rc_multi.conf /tmp/rc_fn.sh
-[ "$rc_out" = "SSH=0 IP=10.20.30.40 MASK=255.255.0.0 AUTO=1 HTTP=1 HPORT=8081 DEF=UNSET UNREL=UNSET" ] \
-  && echo "PASS read_conf parsed multi-key bootmenu.conf (ssh_ip, autostart, http, http_port)" \
+[ "$rc_out" = "SSH=0 IP=10.20.30.40 MASK=255.255.0.0 AUTO=1 HTTP=1 HPORT=8081 WOFF=0 DEF=UNSET UNREL=UNSET" ] \
+  && echo "PASS read_conf parsed multi-key bootmenu.conf (ssh_ip, autostart, http, http_port, wait_official)" \
   || { echo "FAIL read_conf multi-key parse: got '$rc_out'"; fail=1; }
 
 printf 'default=hello\ntimeout=3\nssh=0\nssh_ip=169.254.16.99\n' > $S/bootmenu.conf
@@ -212,6 +233,30 @@ check "...in RAM" "my_fw: screen resources: the unit's with 2 file(s) of $S/my_f
 grep -q " /root/data \| /root/gui " /proc/mounts && { echo "FAIL a bind mount was left after the app"; fail=1; } \
   || echo "PASS the bind mounts are undone after each app"
 
+echo "--- the standby handoff, refused"
+echo "args=noreceipt" > $S/saver.ini
+sh $CTL run saver
+wait_for "runner: saver exited" $L 20
+wait_for "runner: menu exited" $L 10
+check "an app with its data on the stick is offered a receipt" "SAVER receipt=/tmp/bootmenu/power\.[^/]*/ready" $L
+check "status 76 without the receipt is no standby" "saver exited with status 76 but wrote no receipt" $L
+rm -f $S/saver.ini
+sleep 60 < $S/bootmenu.conf &                # something keeps the stick busy
+BUSY=$!
+n=$(grep -c "runner: saver exited" $L)
+sh $CTL run saver
+wait_more "runner: saver exited" $L "$n" 20
+wait_for "runner: menu (message: Could not unmount" $L 10
+kill $BUSY 2>/dev/null; wait $BUSY 2>/dev/null
+check "a busy stick refuses the standby" "standby refused: Could not unmount the boot stick. The power stays on." $L
+check "...and the menu says why" "runner: menu (message: Could not unmount the boot stick. The power stays on.)" $L
+grep -q " $S " /proc/mounts && echo "PASS the stick stays mounted" || { echo "FAIL the stick is gone"; fail=1; }
+grep -q " /root/data " /proc/mounts && { echo "FAIL /root/data is still bound"; fail=1; } \
+  || echo "PASS the app's storage was released"
+[ -f /tmp/bootmenu/standby-in-progress ] && { echo "FAIL the standby marker stays"; fail=1; } \
+  || echo "PASS the standby marker is gone"
+wait_for "runner: menu exited" $L 10
+
 echo "--- the stick is pulled while the official application runs"
 echo "args=60" > $S/my_fw.ini
 n=$(grep -c "FAKEFW" $L)
@@ -241,6 +286,7 @@ i=0; while [ -f /tmp/bootmenu/runner.pid ] && [ $i -lt 10 ]; do sleep 1; i=$((i+
 echo "--- the stick goes back in"
 mknod /dev/fakestick b 7 201 && mount -t tmpfs /dev/fakestick $S
 printf 'ssh=0\n' > $S/bootmenu.conf
+cp /work/apps/saver $S/saver
 sh /work/iso/autoexec.sh $S
 wait_for "runner: menu exited" $S/bootmenu.log 20
 check "the new log shows how the last session ended" "the end of the previous session, after its stick was removed" $S/bootmenu.log
@@ -248,17 +294,63 @@ check "...with its lines" "watcher: pid [0-9]* ended" $S/bootmenu.log
 echo "--- log (before the pull)"; cat /work/vol/before-pull.log
 echo "--- end of that session"; cat $E 2>/dev/null; sed -n '/the end of the previous session/,/^---$/p' $S/bootmenu.log
 
+echo "--- the standby handoff, the stick released"
+R=/tmp/bootmenu/run.log
+sh $CTL run saver
+wait_for "the panel's standby returned" $R 30
+check "the receipt and status 76 start the standby" "runner: standby: the app saved and exited; releasing $S" $R
+head -c "$(cat /tmp/bootmenu/run.log.off 2>/dev/null || echo 0)" $R | grep -q "releasing $S" \
+  && echo "PASS the log reached the stick before it was unmounted" || { echo "FAIL the log was not copied before the unmount"; fail=1; }
+check "the panel is asked only once the stick is unmounted" "standby: the stick is unmounted; asking the panel for standby" $R
+check "...with the bootmenu --standby command" "panel: cannot open /dev/subucom_spi0.1" $R
+check "the power staying on is logged" "the panel's standby returned with the unit still on" $R
+grep -q " $S " /proc/mounts && { echo "FAIL the stick is still mounted"; fail=1; } || echo "PASS the stick is unmounted"
+grep -q " /root/data " /proc/mounts && { echo "FAIL /root/data is still bound"; fail=1; } || echo "PASS the app's storage was released"
+grep -q "watcher: .* stick removed" /tmp/bootmenu/end.log 2>/dev/null && { echo "FAIL the watcher took the unmount for a pull"; fail=1; } \
+  || echo "PASS the watcher leaves the standby alone"
+echo "--- the standby's RAM log"; sed -n '/run saver/,$p' $R | tail -25
+
 stop_runner_clean() {
   touch /tmp/bootmenu/runner.done 2>/dev/null || true
-  p=$(cat /tmp/bootmenu/child.pid 2>/dev/null || true); [ -n "$p" ] && kill -KILL "$p" 2>/dev/null || true
-  p=$(cat /tmp/bootmenu/runner.pid 2>/dev/null || true); [ -n "$p" ] && kill -KILL "$p" 2>/dev/null || true
-  sleep 1
+  for pf in /tmp/bootmenu/child.pid /tmp/bootmenu/httpd.pid /tmp/bootmenu/dropbear.pid /tmp/bootmenu/runner.pid; do
+    p=$(cat "$pf" 2>/dev/null || true)
+    [ -n "$p" ] && kill -TERM "$p" 2>/dev/null || true
+  done
+  i=0
+  while [ $i -lt 5 ]; do
+    alive=0
+    for pf in /tmp/bootmenu/runner.pid /tmp/bootmenu/httpd.pid /tmp/bootmenu/dropbear.pid; do
+      p=$(cat "$pf" 2>/dev/null || true)
+      [ -n "$p" ] && kill -0 "$p" 2>/dev/null && alive=1
+    done
+    [ "$alive" = 0 ] && break
+    sleep 1; i=$((i+1))
+  done
+  for pf in /tmp/bootmenu/child.pid /tmp/bootmenu/httpd.pid /tmp/bootmenu/dropbear.pid /tmp/bootmenu/runner.pid; do
+    p=$(cat "$pf" 2>/dev/null || true)
+    [ -n "$p" ] && kill -0 "$p" 2>/dev/null && kill -KILL "$p" 2>/dev/null || true
+  done
+  i=0
+  while [ $i -lt 5 ]; do
+    alive=0
+    for pf in /tmp/bootmenu/runner.pid /tmp/bootmenu/httpd.pid; do
+      p=$(cat "$pf" 2>/dev/null || true)
+      [ -n "$p" ] && kill -0 "$p" 2>/dev/null && alive=1
+    done
+    [ "$alive" = 0 ] && break
+    sleep 1; i=$((i+1))
+  done
   umount -l /tmp/bootmenu/run 2>/dev/null || true
   rm -rf /tmp/bootmenu
+}
+remount_stick() {
+  grep -q " $S " /proc/mounts || mount -t tmpfs /dev/fakestick $S
 }
 
 echo "--- gl-x11 + cpu crash fallback (rc=139 without choice.sh)"
 stop_runner_clean
+remount_stick
+pidof EP085_Main_R >/dev/null || ( cd /root/pdj && ./EP085_Main_R </dev/null >/dev/null 2>&1 & )
 mkdir -p /tmp/iso_crash && cp -R /work/iso/. /tmp/iso_crash/
 mv /tmp/iso_crash/bootmenu /tmp/iso_crash/bootmenu.real
 cat > /tmp/iso_crash/bootmenu <<'CRASHW'
@@ -304,15 +396,26 @@ check "non-empty MSG resolves official on cpu crash" "cpu crashed (rc=139); no s
 check "wrapper recorded --resolve official" "WRAPPER_RESOLVE .*--resolve official" /tmp/wrapper.log
 pidof EP085_Main_R >/dev/null && echo "PASS official app running after MSG fallback" || { echo "FAIL official app not running after MSG fallback"; fail=1; }
 
-echo "--- autostart=1 (direct default launch without graphical menu)"
+echo "--- bootmenu.log rotation (prev.log) and autostart=1"
+echo "PRIOR_ROTATE_MARKER" >> $S/bootmenu.log
 stop_runner_clean
 pidof EP085_Main_R >/dev/null || ( cd /root/pdj && ./EP085_Main_R </dev/null >/dev/null 2>&1 & )
 printf 'default=hello\nautostart=1\nssh=0\n' > $S/bootmenu.conf
-rm -f $S/bootmenu.log
+rm -f $S/bootmenu.prev.log
 sh /work/iso/autoexec.sh $S
 L=$S/bootmenu.log
 wait_for "runner: hello exited" $L 20
 wait_for "runner: menu exited" $L 15
+[ -f $S/bootmenu.prev.log ] && echo "PASS prior bootmenu.log rotated to bootmenu.prev.log" || { echo "FAIL bootmenu.prev.log missing"; fail=1; }
+check "bootmenu.prev.log preserves prior session marker" "PRIOR_ROTATE_MARKER" $S/bootmenu.prev.log
+if grep -q "PRIOR_ROTATE_MARKER" $L; then
+  echo "FAIL rotated bootmenu.log still contains prior marker"; fail=1
+else
+  echo "PASS rotated bootmenu.log started fresh"
+fi
+sh /work/iso/autoexec.sh $S
+check "active runner blocks duplicate launch" "a runner is already active" $L
+check "active runner preserves bootmenu.prev.log" "PRIOR_ROTATE_MARKER" $S/bootmenu.prev.log
 check "autostart=1 logged direct launch" "runner: autostart=1; launching default entry directly" $L
 check "autostart=1 launched hello" "runner: launching hello:" $L
 l_app=$(grep -n "runner: launching hello:" $L | head -n 1 | cut -d: -f1)
@@ -323,6 +426,30 @@ if [ -n "$l_app" ] && [ -n "$l_menu" ] && [ -n "$l_exit" ] && [ "$l_app" -lt "$l
 else
   echo "FAIL autostart=1 sequence (app=$l_app exit=$l_exit menu=$l_menu)"; fail=1
 fi
+stop_runner_clean
+printf '=== autoexec.sh stub: hook ran only\n' > $S/bootmenu.log
+printf 'default=hello\ntimeout=3\nssh=0\n' > $S/bootmenu.conf
+rm -f $S/bootmenu.prev.log
+sh /work/iso/autoexec.sh $S
+wait_for "runner: hello exited" $S/bootmenu.log 20
+[ ! -f $S/bootmenu.prev.log ] && echo "PASS 1-line stub-only log is not rotated to prev.log" \
+  || { echo "FAIL stub-only log created bootmenu.prev.log"; fail=1; }
+
+echo "--- wait_official=0 in bootmenu.conf"
+stop_runner_clean
+killall -TERM EP085_Main_R 2>/dev/null || true
+sleep 1
+killall -KILL EP085_Main_R 2>/dev/null || true
+sh -c 'sleep 30' rc.local &
+rc_local_pid=$!
+printf 'default=hello\ntimeout=3\nssh=0\nwait_official=0\n' > $S/bootmenu.conf
+rm -f $S/bootmenu.log
+sh /work/iso/autoexec.sh $S
+L=$S/bootmenu.log
+wait_for "runner: hello exited" $L 20
+kill "$rc_local_pid" 2>/dev/null || true; wait "$rc_local_pid" 2>/dev/null || true
+check "wait_official=0 skipped waiting for official app" "runner: wait_official=0; skipping wait for official application" $L
+check "wait_official=0 launched default app without blocking" "runner: launching hello:" $L
 
 echo "--- poweroff standby path (rc=9)"
 stop_runner_clean
@@ -349,14 +476,16 @@ echo "$fake_db_pid" > /tmp/bootmenu/dropbear.pid
 printf 'ssh=0\n' > $S/bootmenu.conf
 rm -f $S/bootmenu.log /tmp/poweroff.called
 sh /tmp/iso_pwr/autoexec.sh $S
-L=$S/bootmenu.log
-wait_for "runner: session over" $L 15
+L=/tmp/bootmenu/run.log
+wait_for "runner: session over" $L 20
 i=0; while [ ! -f /tmp/poweroff.called ] && [ $i -lt 10 ]; do sleep 1; i=$((i+1)); done
 check "rc=9 sets standby requested" "runner: menu: power button requested standby" $L
 check "rc=9 logs standby halt without official restart" "standby requested; halting without restarting official software" $L
+check "rc=9 logged session over in RAM" "runner: session over" $L
 pidof EP085_Main_R >/dev/null && { echo "FAIL rc=9 restarted official software"; fail=1; } || echo "PASS rc=9 did not restart official software"
 ! kill -0 "$fake_db_pid" 2>/dev/null && [ ! -f /tmp/bootmenu/dropbear.pid ] \
   && echo "PASS rc=9 stopped dropbear.pid" || { echo "FAIL rc=9 left dropbear.pid running"; fail=1; }
+grep -q " $S " /proc/mounts && { echo "FAIL rc=9 left stick mounted"; fail=1; } || echo "PASS rc=9 unmounted stick before standby"
 [ -f /tmp/poweroff.called ] && echo "PASS rc=9 invoked poweroff/halt" || { echo "FAIL rc=9 did not invoke poweroff/halt"; fail=1; }
 rm -rf /tmp/iso_crash /tmp/iso_pwr /tmp/wrapper.log /tmp/poweroff.called $B/poweroff $B/halt
 ln -sf /work/bin/busybox $B/poweroff
@@ -364,6 +493,7 @@ ln -sf /work/bin/busybox $B/halt
 
 echo "--- http=1 status bridge and CGI endpoints"
 stop_runner_clean
+remount_stick
 ( cd /root/pdj && ./EP085_Main_R </dev/null >/dev/null 2>&1 & )
 sleep 1
 has_real_httpd=0
@@ -459,8 +589,103 @@ umount -l $S; rm -f /dev/fakestick
 wait_for "runner: session over" /tmp/bootmenu/end.log 20
 [ -n "$httpd_pid" ] && ! kill -0 "$httpd_pid" 2>/dev/null && [ ! -f /tmp/bootmenu/httpd.pid ] \
   && echo "PASS stop_http terminated httpd.pid" || { echo "FAIL httpd.pid still alive or present"; fail=1; }
-[ "$has_real_httpd" = 0 ] && rm -f $B/httpd
 rm -f /tmp/big.log /tmp/fake_fb0 /tmp/cgi_*.out
+
+echo "--- regression: stop_http runs before umount on standby (rc=76 and rc=9)"
+stop_runner_clean
+mknod /dev/fakestick b 7 202 && mount -t tmpfs /dev/fakestick $S
+rm -f $B/umount
+cat > $B/umount <<'UMW'
+#!/bin/sh
+for _a in "$@"; do
+  if [ "$_a" = "/stick" ]; then
+    hp_file=0; [ -f /tmp/bootmenu/httpd.pid ] && hp_file=1
+    hp_live=0
+    if [ -f /tmp/http_watch.pid ]; then
+      wp=$(cat /tmp/http_watch.pid 2>/dev/null || true)
+      [ -n "$wp" ] && kill -0 "$wp" 2>/dev/null && hp_live=1
+    fi
+    echo "UMOUNT_STICK target=$_a httpd_pid_file=$hp_file httpd_alive=$hp_live" >> /tmp/umount_order.log
+  fi
+done
+exec /work/bin/busybox umount "$@"
+UMW
+chmod 0755 $B/umount
+
+# (a1) rc=76 standby with http=1 on default port 8080
+cp /work/apps/saver $S/saver
+printf 'ssh=0\nhttp=1\n' > $S/bootmenu.conf
+rm -f $S/bootmenu.log /tmp/umount_order.log /tmp/http_watch.pid
+pidof EP085_Main_R >/dev/null || ( cd /root/pdj && ./EP085_Main_R </dev/null >/dev/null 2>&1 & )
+sh /work/iso/autoexec.sh $S
+i=0; while [ ! -s /tmp/bootmenu/httpd.pid ] && [ $i -lt 15 ]; do sleep 1; i=$((i+1)); done
+wait_for "runner: menu exited" /tmp/bootmenu/run.log 20
+[ -s /tmp/bootmenu/httpd.pid ] && cp /tmp/bootmenu/httpd.pid /tmp/http_watch.pid
+hp76=$(cat /tmp/http_watch.pid 2>/dev/null || true)
+[ -n "$hp76" ] && kill -0 "$hp76" 2>/dev/null \
+  && echo "PASS rc=76 + http=1 started httpd before standby (pid $hp76)" \
+  || { echo "FAIL rc=76 + http=1 httpd not running before standby"; fail=1; }
+if [ "$has_real_httpd" = 1 ]; then
+  /usr/bin/python3 - <<'PY' || fail=1
+import json, urllib.request
+with urllib.request.urlopen("http://127.0.0.1:8080/cgi-bin/status.cgi", timeout=5) as r:
+    assert r.status == 200
+    assert "state" in json.loads(r.read().decode("utf-8"))
+print("PASS default http_port=8080 served status.cgi before rc=76 standby")
+PY
+fi
+sh $CTL run saver
+wait_for "the panel's standby returned" /tmp/bootmenu/run.log 30
+check "rc=76 stopped http before umount" "UMOUNT_STICK target=$S httpd_pid_file=0 httpd_alive=0" /tmp/umount_order.log
+[ -n "$hp76" ] && ! kill -0 "$hp76" 2>/dev/null && [ ! -f /tmp/bootmenu/httpd.pid ] \
+  && echo "PASS rc=76 stop_http terminated httpd.pid" || { echo "FAIL rc=76 httpd.pid still alive or present"; fail=1; }
+grep -q " $S " /proc/mounts && { echo "FAIL rc=76 left stick mounted"; fail=1; } || echo "PASS rc=76 unmounted stick cleanly"
+
+# (a2) rc=9 poweroff standby with http=1 on default port 8080
+stop_runner_clean
+remount_stick
+killall -TERM EP085_Main_R 2>/dev/null || true
+sleep 1
+killall -KILL EP085_Main_R 2>/dev/null || true
+mkdir -p /tmp/iso_pwr_http && cp -R /work/iso/. /tmp/iso_pwr_http/
+mv /tmp/iso_pwr_http/bootmenu /tmp/iso_pwr_http/bootmenu.real
+cat > /tmp/iso_pwr_http/bootmenu <<'PWRHTTP'
+#!/bin/sh
+case " $* " in
+  *" --render x11 "*|*" --render fb "*)
+    i=0
+    while [ ! -s /tmp/bootmenu/httpd.pid ] && [ $i -lt 15 ]; do sleep 1; i=$((i+1)); done
+    [ -s /tmp/bootmenu/httpd.pid ] && cp /tmp/bootmenu/httpd.pid /tmp/http_watch.pid
+    exit 9
+    ;;
+esac
+exec /tmp/iso_pwr_http/bootmenu.real "$@"
+PWRHTTP
+chmod 0755 /tmp/iso_pwr_http/bootmenu
+rm -f $B/poweroff $B/halt
+printf '#!/bin/sh\necho "$0" > /tmp/poweroff.called\n' > $B/poweroff
+cp $B/poweroff $B/halt
+chmod 0755 $B/poweroff $B/halt
+printf 'ssh=0\nhttp=1\n' > $S/bootmenu.conf
+rm -f $S/bootmenu.log /tmp/umount_order.log /tmp/http_watch.pid /tmp/poweroff.called
+sh /tmp/iso_pwr_http/autoexec.sh $S
+wait_for "runner: session over" /tmp/bootmenu/run.log 25
+i=0; while [ ! -f /tmp/poweroff.called ] && [ $i -lt 15 ]; do sleep 1; i=$((i+1)); done
+hp9=$(cat /tmp/http_watch.pid 2>/dev/null || true)
+[ -n "$hp9" ] && echo "PASS rc=9 + http=1 observed live httpd before poweroff (pid $hp9)" \
+  || { echo "FAIL rc=9 + http=1 httpd never started"; fail=1; }
+check "rc=9 stopped http before umount" "UMOUNT_STICK target=$S httpd_pid_file=0 httpd_alive=0" /tmp/umount_order.log
+[ -n "$hp9" ] && ! kill -0 "$hp9" 2>/dev/null && [ ! -f /tmp/bootmenu/httpd.pid ] \
+  && echo "PASS rc=9 stop_http terminated httpd.pid" || { echo "FAIL rc=9 httpd.pid still alive or present"; fail=1; }
+grep -q " $S " /proc/mounts && { echo "FAIL rc=9 + http=1 left stick mounted"; fail=1; } || echo "PASS rc=9 + http=1 unmounted stick cleanly"
+[ -f /tmp/poweroff.called ] && echo "PASS rc=9 + http=1 invoked poweroff/halt" || { echo "FAIL rc=9 + http=1 did not invoke poweroff/halt"; fail=1; }
+
+rm -rf /tmp/iso_pwr_http /tmp/umount_order.log /tmp/http_watch.pid /tmp/poweroff.called $B/umount $B/poweroff $B/halt
+ln -sf /work/bin/busybox $B/umount
+ln -sf /work/bin/busybox $B/poweroff
+ln -sf /work/bin/busybox $B/halt
+[ "$has_real_httpd" = 0 ] && rm -f $B/httpd
+rm -f /dev/fakestick
 exit $fail
 TEST
 
@@ -471,6 +696,7 @@ docker run --rm --user "$(id -u):$(id -g)" -v "$here":/src:ro -v "$work":/work "
   cc -std=gnu99 -O2 -DBM_DEV_HOST -o /work/iso/bootmenu /src/src/*.c -ldl -lm
   cc -O2 -o /work/apps/hello /work/hello.c
   cc -O2 -o /work/apps/crashy /work/crashy.c
+  cc -O2 -o /work/apps/saver /work/saver.c
   cc -O2 -Wl,--disable-new-dtags -Wl,-rpath,/usr/X11R6/lib/:/home/iMX6/ltib/rootfs/usr/lib/ -o /work/apps/fakefw /work/fakefw.c'
 # 2) encrypted with the throwaway key on the host
 python3 "$here/tools/encrypt-app.py" --key "$work/test.key" "$work/apps/hello" --out "$work/apps/secret.enc" >/dev/null

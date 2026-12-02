@@ -12,8 +12,9 @@
  *   - LCD touch: raw big-endian X at 0x2c, Y at 0x2e, contact inside X 45..967 / Y 45..908, (0, 0) = released;
  *     screen = round((940 - rawX) * 720 / 868) + 40, round((rawY - 87) * 405 / 779) + 29;
  *   - open() turns the timer off, sets the link up, turns it on; close() turns it off again (confirmed on hardware).
- *     Standby handshake sends 128-byte TX 0x02 frames (HardMute=1, sync, Standby=1) via REQ_MESSAGE, waits >= 8 ms,
- *     then stops the timer and closes the device.
+ *     The menu sends no TX (lamp) frame normally; --standby (panel_standby_now) and --standby-ack (panel_standby_ack)
+ *     send TX 0x02 frames: byte 0 = 0x02, 102 = HardMute, 103 = Standby, 110 = 4, 119 = 0xaa + CRC-16/X-25,
+ *     respecting Trap C (>= 12 ms active timer before timer off on close).
  *
  * DJS-1000, the layout seen on its panel link:
  *   - 16-bit counters little-endian as read: the rotary selector at 0x14, knob 1 at 0x08; touch X at 0x5e, Y at 0x60;
@@ -139,6 +140,25 @@ static int step(int fd, const char *what, unsigned long req, void *arg, char *in
     return -1;
 }
 
+static int submit_tx_frame(int fd, const uint8_t *tx, char *info, size_t infolen) {
+    struct subucom_ioc_transfer xfer = {
+        .multi_id = 0,
+        ._reserved = 0,
+        .part_id = 0,
+        .part_num = 1,
+        .bytes = FRAME,
+        .tx_buf = (uint64_t)(uintptr_t)tx
+    };
+    if (ioctl(fd, REQ_MESSAGE, &xfer) != 0) {
+        if (info && infolen) {
+            snprintf(info, infolen, "panel: REQ_MESSAGE (hard_mute=%u standby=%u) failed: %s",
+                     (unsigned)tx[102], (unsigned)tx[103], strerror(errno));
+        }
+        return -1;
+    }
+    return 0;
+}
+
 /* DJS-1000: the frame the menu leaves on the link (the driver repeats the last one it was given). */
 static void send_frame(void) {
     memset(P.txf, 0, sizeof P.txf); /* bytes 1..0x6b: every lamp off */
@@ -147,12 +167,7 @@ static void send_frame(void) {
     P.txf[0x6d] = 0x04;
     uint16_t c = crc_x25(P.txf, 124);
     P.txf[124] = (uint8_t)c, P.txf[125] = (uint8_t)(c >> 8);
-    struct subucom_ioc_transfer t;
-    memset(&t, 0, sizeof t);
-    t.part_num = 1;
-    t.bytes = FRAME;
-    t.tx_buf = (uint64_t)(uintptr_t)P.txf;
-    if (ioctl(P.fd, REQ_MESSAGE, &t) != 0) bm_log("panel: tx frame: %s", strerror(errno));
+    if (submit_tx_frame(P.fd, P.txf, NULL, 0) != 0) bm_log("panel: tx frame: %s", strerror(errno));
 }
 
 static int running_as_wanted(int fd, const Layout *l) {
@@ -335,21 +350,7 @@ static int send_tx_frame(int fd, uint8_t hard_mute, uint8_t standby_ack, char *i
     uint16_t crc = crc_x25(tx, 124);
     tx[124] = (uint8_t)(crc & 0xff);
     tx[125] = (uint8_t)((crc >> 8) & 0xff);
-
-    struct subucom_ioc_transfer xfer = {
-        .multi_id = 0,
-        ._reserved = 0,
-        .part_id = 0,
-        .part_num = 1,
-        .bytes = FRAME,
-        .tx_buf = (uint64_t)(uintptr_t)tx
-    };
-    if (ioctl(fd, REQ_MESSAGE, &xfer) != 0) {
-        snprintf(info, infolen, "panel: REQ_MESSAGE (hard_mute=%u standby=%u) failed: %s",
-                 (unsigned)tx[102], (unsigned)tx[103], strerror(errno));
-        return -1;
-    }
-    return 0;
+    return submit_tx_frame(fd, tx, info, infolen);
 }
 
 int panel_standby_ack(char *info, size_t infolen) {
@@ -404,4 +405,34 @@ void panel_close(void) {
     close(P.fd);
     P.fd = -1;
     bm_log("panel: closed (frames=%ld bad_crc=%ld, %s)", P.frames, P.bad, P.l->take_over ? "left running" : "timer off");
+}
+
+int panel_standby_now(void) {
+    char info[200];
+    if (panel_open(info, sizeof info)) {
+        bm_log("%s", info);
+        return 1;
+    }
+    bm_log("%s", info);
+    /* SP-16: standby frame TX[0]=0x02, [102]=1, [103]=1, [110]=4, [119]=0xAA + CRC-16/X-25.
+     * DJS-1000: the menu's frame with the standby bit (send_frame via lamps_off). */
+    P.standby = 1;
+    bm_log("panel: standby requested (%s)", unit()->name);
+    /* The panel cuts the power within a few frames; the request is repeated every 250 ms for up to 20 s.
+     * Sleeping 250 ms after each TX also satisfies Trap C (>= 12 ms active timer before timer off on close). */
+    double deadline = bm_now() + 20.0;
+    do {
+        if (P.l->lamps_off) {
+            send_frame();
+        } else if (send_tx_frame(P.fd, 1, 1, info, sizeof info) != 0) {
+            bm_log("%s", info);
+            panel_close();
+            return 1;
+        }
+        struct timespec ts = {0, 250000000L};
+        while (nanosleep(&ts, &ts) == -1 && errno == EINTR) {}
+    } while (bm_now() < deadline);
+    bm_log("panel: standby did not cut the power within 20 s");
+    panel_close();
+    return 1;
 }

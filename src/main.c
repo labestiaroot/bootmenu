@@ -8,6 +8,7 @@
  *   bootmenu --unit-info                              (the unit, as shell assignments, for the launcher)
  *   bootmenu --exec -- PROG [ARGS]                    (PROG as another program was started: see exec_mode())
  *   bootmenu --hide-cursor [WAIT_S]                   (the X server's cursor hidden while it runs: x11.c)
+ *   bootmenu --standby [--panel PATH]                 (the unit to standby, the stick already unmounted: panel.c)
  *   bootmenu --standby-ack [--panel PATH]             (send HardMute + Standby ACK to the panel MCU, then exit)
  * --unit sp16|djs1000 overrides the detected unit (unit.c), as BOOTMENU_UNIT does.
  *
@@ -110,6 +111,7 @@ static void usage(void) {
             "       bootmenu --unit-info\n"
             "       bootmenu --exec -- PROG [ARGS]   (settings from BOOTMENU_EXEC_*, see src/main.c)\n"
             "       bootmenu --hide-cursor [WAIT_S]  (hides the X server's cursor while it runs)\n"
+            "       bootmenu --standby [--panel PATH] (puts the unit in standby; the launcher's standby handoff)\n"
             "       bootmenu --standby-ack [--panel PATH]\n"
             "       bootmenu --version\n"
             "--unit sp16|djs1000 (with any of these) overrides the detected unit\n");
@@ -118,7 +120,7 @@ static void usage(void) {
 typedef struct {
     Config cfg;
     const char *conf, *out, *render, *message, *resolve, *shot, *keys, *decrypt, *settings, *panel;
-    int fallback, list, no_official_stop, exit_after, wake_backlight, unit_info, standby_ack;
+    int fallback, list, no_official_stop, exit_after, wake_backlight, unit_info, standby, standby_ack;
 } Args;
 
 /* "SigBlk:0000000000000000 SigIgn:0000000000001000" (as /proc/PID/status has them) -> the two masks. */
@@ -239,6 +241,7 @@ static int parse(Args *a, int argc, char **argv) {
         if (!strcmp(k, "--list")) { a->list = 1; continue; }
         if (!strcmp(k, "--no-official-stop")) { a->no_official_stop = 1; continue; }
         if (!strcmp(k, "--wake-backlight")) { a->wake_backlight = 1; continue; }
+        if (!strcmp(k, "--standby")) { a->standby = 1; continue; }
         if (!strcmp(k, "--standby-ack")) { a->standby_ack = 1; continue; }
         if (!strcmp(k, "--help") || !strcmp(k, "-h")) return -1;
         if (!strcmp(k, "--version")) {
@@ -311,6 +314,7 @@ int main(int argc, char **argv) {
         return 1;
     }
     if (a.panel) panel_set_path(a.panel);
+    if (a.standby) return panel_standby_now();
     if (a.unit_info) {
         const Unit *u = unit();
         printf("UNIT_KEY='%s'\nUNIT_NAME='%s'\nOFFICIAL_COMM='%s'\nOFFICIAL_EXE='%s'\nFAITHFUL_RESTART='%d'\n",
