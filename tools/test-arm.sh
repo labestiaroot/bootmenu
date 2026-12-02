@@ -273,6 +273,7 @@ PRELOAD
 #include <string.h>
 
 void bm_log(const char *fmt, ...) { (void)fmt; }
+double bm_now(void) { return 0.0; }
 
 static uint16_t crc_x25(const uint8_t *d, int n) {
     uint16_t crc = 0xffff;
