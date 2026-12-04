@@ -27,16 +27,33 @@ The version comes from `VERSION`. Builds that are not on the matching tag report
 
 ```bash
 BOOTMENU_AES_KEY='<the key line>' tools/build-image.py        # out/autoexec.bin
-tools/build-image.py --key key.file --app path/to/app          # embed an app (optional)
-tools/build-image.py --key key.file --ssh-dropbear dropbearmulti --ssh-keys ~/.ssh/id_ed25519.pub   # dev image
+tools/build-image.py --key <key-file> --app path/to/app        # embed an app (optional)
+tools/build-image.py --key <key-file> --ssh-dropbear dropbearmulti --ssh-keys ~/.ssh/id_ed25519.pub   # dev image
 ```
 
 The device key is never committed (`*.key` is ignored). The key can come from `--key FILE`, `BOOTMENU_AES_KEY`
 (the line itself) or `BOOTMENU_AES_KEY_FILE`.
 
-See [usage.md](usage.md) for `bootmenu.conf` options (`autostart=1`, `touch_cal=`, opt-in
-read-only `http=1` on `http_port=8080`, and `SP16_SAFE_MODE`) and [apps.md](apps.md) for supported binary/script
-formats (armel, static armhf, and `exe=` POSIX shell scripts in folder apps).
+When `--ssh-dropbear` is passed, `tools/build-image.py` runs an `armel` + Dropbear preflight check and rejects
+legacy `v0.5x` binaries (such as stock `Dropbear v0.52`, which lacks `-D <authorized_keys_dir>`) or builds without
+`ed25519` support early during image packaging. Use a modern `armel` `dropbearmulti` (`>= 2020.79`, e.g. `v2024.86`).
+Over SSH, OpenSSH `>= 9.0` clients should use `scp -O` or `ssh root@169.254.16.16 ctl update`, as Dropbear ships
+without `sftp-server`.
+
+See [usage.md](usage.md) for `bootmenu.conf` options (`autostart=1`, `wait_official=`, `official_wait_ms=`,
+`touch_cal=`, opt-in read-only `http=1` on `http_port=8080`, `ctl`, and `SP16_SAFE_MODE`), [apps.md](apps.md) for
+supported binary/script formats and the `BOOTMENU_STANDBY_READY` (`rc=76`) handoff.
+
+## Contributing
+
+1. Branch from `main`, keep changes focused, and update the relevant docs (`README.md`, `USAGE.md`, `docs/usage.md`,
+   `docs/apps.md`, `docs/development.md`, `CHANGELOG.md`) in the same PR.
+2. Run the full local verification suite before opening a PR:
+   - `tools/build.sh` (cross-compile `out/bootmenu` + `glibc 2.13` check)
+   - `tools/test-arm.sh` (`qemu-arm` discovery, ELF ABI, `.note.appinfo`, encrypted apps, `--exec`)
+   - `tools/test-launcher.sh` (end-to-end `autoexec.sh` / `launcher.sh` container suite)
+3. **Clean-room rule:** Zero official firmware binaries, zero device AES keys (filenames or bytes), zero private
+   RFC 1918 LAN IPs, and zero local host paths may be committed to the repository.
 
 ## CI and releases
 

@@ -26,6 +26,7 @@ A clean-room, USB-only community boot menu for the **Pioneer DJ TORAIZ SP-16** (
   SP16_SAFE_MODE            # Optional empty file (or bootmenu.disable) to bypass the menu
   bootmenu.last             # Written automatically: last launched entry id (e.g. myapp@stick)
   bootmenu.log              # Written automatically: boot, apps, errors, and stick-pull logs
+  bootmenu.prev.log         # Previous boot session's log (rotated once per fresh boot)
 ```
 
 ### Row Badges in the Menu
@@ -35,7 +36,7 @@ A clean-room, USB-only community boot menu for the **Pioneer DJ TORAIZ SP-16** (
 - **`LAST`** — The default entry remembered in `bootmenu.last`.
 
 ### Cold Boot vs Hot-Plug (`wait_for_official`)
-When the USB stick is already inserted at power-on on either the **TORAIZ SP-16** or **DJS-1000**, `launcher.sh` waits by default for the unit's start-up scripts (`rcS`, `rc.local`, `apl_start`) and official software (`EP085_Main_R` / `EP113_Main_R`) to start and open `/dev/subucom_spi0.1` (`90 s`, up to `300 s` while init scripts are still running) before taking over—preventing both from drawing on the screen or reading the panel simultaneously. Set `wait_official=0` in `bootmenu.conf` to skip this cold-boot wait if desired (for example, on custom test rigs or hot-plug workflows).
+When the USB stick is already inserted at power-on on either the **TORAIZ SP-16** or **DJS-1000**, `launcher.sh` waits by default (`wait_official=1`) for the unit's start-up scripts (`rcS`, `rc.local`, `apl_start`) and official software (`EP085_Main_R` / `EP113_Main_R`) to start and open `/dev/subucom_spi0.1` (`90 s`, up to `300 s` while init scripts are still running) before taking over—preventing both from drawing on the screen or reading the panel simultaneously. Once running, `bootmenu` also waits up to `official_wait_ms` (default `8000` ms) for the official app to release audio, panel, and framebuffer devices after `SIGTERM`. Set `wait_official=0` in `bootmenu.conf` to skip this cold-boot wait if desired (for example, on custom test rigs or hot-plug workflows).
 
 ---
 
@@ -51,8 +52,8 @@ When the USB stick is already inserted at power-on on either the **TORAIZ SP-16*
 | **POWER / STANDBY** (`SP-16` & `DJS-1000`) | Cleanly unmounts the stick and puts the unit in standby |
 
 ### Physical `POWER` Button (`rc=9`) & App Standby Handoff (`rc=76`)
-- **Menu `POWER` button (`rc=9`):** On the SP-16, `bootmenu` monitors the front-panel SPI frame (`/dev/subucom_spi0.1`, `128 B @ 3 ms`) on **`RX[5] bit 4`** (active-LOW, `17`-frame / `~51 ms` debounce). Pressing `POWER` displays `"Powering off…"`, sends the Sub-MCU standby handshake (`TX[102]=1` HardMute + `TX[103]=1` Standby, `>= 12 ms` flush), and exits with **`rc=9`**. `launcher.sh` then stops periodic log flushing (`stop_flush`) and the HTTP bridge (`stop_http`), flushes `bootmenu.log`, unmounts the FAT32 stick cleanly, invokes `bootmenu --standby` (keeping the X11 cursor hidden), and falls back to `poweroff`/`halt` if `--standby` returns—**without** restarting `EP085_Main_R`.
-- **App standby handoff (`rc=76`):** Apps with persistent data on the stick receive `BOOTMENU_STANDBY_READY` (a receipt path in RAM). Writing that receipt after saving and exiting with status `76` triggers `launcher.sh`'s verified standby sequence: releasing app storage, stopping `stop_flush` and `stop_http` before `umount`, syncing and unmounting the stick, and then calling `bootmenu --standby`. If anything keeps the stick busy, power is **never** cut—the unit stays on and reports the error in the menu.
+- **Menu `POWER` button (`rc=9`):** On the SP-16, `bootmenu` monitors the front-panel SPI frame (`/dev/subucom_spi0.1`, `128 B @ 3 ms`) on **`RX[5] bit 4`** (active-LOW, `17`-frame / `~51 ms` debounce). Pressing `POWER` displays `"Powering off…"`, sends the Sub-MCU standby handshake (`TX[102]=1` HardMute + `TX[103]=1` Standby, `>= 12 ms` flush), and exits with **`rc=9`**. `launcher.sh` then runs `standby_unmount_stick()`—stopping periodic log flushing (`stop_flush`) and the HTTP `:8080` bridge (`stop_http`), flushing `bootmenu.log`, syncing, and unmounting the FAT32 stick cleanly—before invoking `bootmenu --standby` (keeping the X11 cursor hidden) and falling back to `poweroff`/`halt` if `--standby` returns, **without** restarting `EP085_Main_R`.
+- **App standby handoff (`rc=76`, `v1.3.0`):** Apps with persistent data on the stick receive `BOOTMENU_STANDBY_READY` (a receipt path in RAM). After saving all data and closing devices, writing that receipt and exiting with status `76` triggers `launcher.sh`'s checked standby sequence: releasing app storage binds (`after_app standby`) and calling `standby_unmount_stick()` (`stop_flush` and `stop_http` before `flush_log`, `sync`, and non-lazy `umount`), then signaling `bootmenu --standby`. Power is **never** cut while the stick is still mounted; if anything stays busy, the unit remains powered on and reports the reason in the menu.
 
 ---
 
@@ -259,7 +260,9 @@ Images built with `--ssh-dropbear` and `--ssh-keys` (see [development.md](develo
 ssh root@169.254.16.16 ctl status
 ```
 
-> **OpenSSH 9+ File Transfers:** Dropbear does not include `sftp-server`. Use legacy SCP mode (`scp -O file root@169.254.16.16:/path/`) or stream binaries directly via `ctl update`.
+> **Modern Dropbear Requirement (`>= 2020.79`):** `launcher.sh` invokes Dropbear with `-D "$KEYS"` (`authorized_keys` directory) and generates an `ed25519` host key (`dropbearkey -t ed25519`). You **must** embed a modern Dropbear binary (`>= 2020.79`, e.g., `v2024.86`) compiled for `armel` that supports `-D <authorized_keys_dir>` and `ed25519`. **Legacy stock `Dropbear v0.52` rejects `-D` and fails to start SSH** (and lacks `ed25519`); `tools/build-image.py --ssh-dropbear` validates this at packaging time.
+>
+> **OpenSSH `>= 9.0` File Transfers:** Dropbear does not include `sftp-server`. OpenSSH `>= 9.0` clients (which default to SFTP) must pass legacy SCP mode (`scp -O file root@169.254.16.16:/path/`) or stream binaries directly via `ssh root@169.254.16.16 ctl update`.
 
 | Command | Action |
 | :--- | :--- |
@@ -306,4 +309,5 @@ What differs on the DJS-1000:
 - **App doesn't appear in the list:** Check `bootmenu.log` on the stick. Common causes: built for `armhf` with dynamic linking (must be `armel <= glibc 2.13` or `armhf` static with no `PT_INTERP`), stray `.sh` script without an `app.ini`, or missing `scan_root=1` for root-level binaries.
 - **Touch coordinates misaligned:** Tap the screen while in the menu, inspect the raw touch values printed to `bootmenu.log`, and set `touch_cal=rawLeft,rawRight,rawTop,rawBottom` in `bootmenu.conf`.
 - **Missing logs after pulling the stick:** Post-pull teardown happens after the FAT32 stick is removed, so `launcher.sh` stores them in RAM (`end.log`) and flushes them into `bootmenu.log` on the next stick insertion.
-- **Standby refused ("Could not unmount the boot stick"):** Check `bootmenu.log` to see if an external process held a file open on the stick. Both `rc=76` and `rc=9` stop log flushing (`stop_flush`) and the HTTP bridge (`stop_http`) before unmounting the stick.
+- **Standby refused ("Could not unmount the boot stick"):** Check `bootmenu.log` to see if an external process held a file open on the stick. Both `rc=76` and `rc=9` call `standby_unmount_stick()` (`stop_flush` and `stop_http` before `umount`) so `:8080` and the log flusher never hold the FAT32 stick busy.
+- **SSH fails to start (`dropbear exited at start`):** Verify the embedded `dropbearmulti` is a modern `armel` build (`>= 2020.79`, e.g. `v2024.86`) supporting `-D` and `ed25519` rather than legacy stock `Dropbear v0.52`, and that at least one public key is present in `authorized_keys`.

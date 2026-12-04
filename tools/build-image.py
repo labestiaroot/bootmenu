@@ -55,6 +55,25 @@ def elf_arm_soft(path):
     return None
 
 
+def check_dropbear_modern(path):
+    p = Path(path)
+    if not p.is_file():
+        sys.exit(f"no dropbear binary at {p}")
+    if (why := elf_arm_soft(p)):
+        sys.exit(f"{p}: {why}")
+    data = p.read_bytes()
+    if b"Dropbear sshd v0." in data:
+        sys.exit(
+            f"{p}: legacy Dropbear v0.x detected; launcher.sh requires modern Dropbear >= 2020.79 "
+            "supporting -D <authkeys_dir> and ed25519 (NOT legacy v0.52)"
+        )
+    if b"ed25519" not in data:
+        sys.exit(
+            f"{p}: missing 'ed25519' support; launcher.sh uses 'dropbearkey -t ed25519' and -D "
+            "requires modern Dropbear >= 2020.79 with ed25519"
+        )
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0],
                                  formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
@@ -78,6 +97,10 @@ def main():
         sys.exit(f"{menu}: {why}")
     if bool(a.ssh_dropbear) != bool(a.ssh_keys):
         sys.exit("--ssh-dropbear and --ssh-keys go together")
+    if a.ssh_dropbear:
+        check_dropbear_modern(a.ssh_dropbear)
+        if not Path(a.ssh_keys).is_file():
+            sys.exit(f"no ssh authorized_keys at {a.ssh_keys}")
     inis = dict(spec.split("=", 1) for spec in a.app_ini)
 
     with tempfile.TemporaryDirectory() as d:
