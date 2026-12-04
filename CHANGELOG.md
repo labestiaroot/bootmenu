@@ -7,42 +7,38 @@ All notable changes to this project are listed here. The format follows
 ## [Unreleased]
 
 ### Added
-- `tools/build-image.py`: preflight check on `--ssh-dropbear` rejecting legacy `v0.5x` Dropbear binaries or builds
-  lacking `-D <authorized_keys_dir>` / `ed25519` support early during image packaging.
-- Physical POWER button handling with Sub-MCU Standby ACK handshake (`rc=9`): pressing POWER/STANDBY exits the menu
-  with `rc=9`, stops log flushing and the HTTP bridge before unmounting the stick cleanly, invokes `bootmenu --standby`,
-  and falls back safely to `poweroff`/`halt` without restarting the official software.
-- Rescue safe mode flag on the USB stick: creating `SP16_SAFE_MODE` or `bootmenu.disable` at the root of the stick
-  bypasses the boot menu and leaves the official software untouched.
-- Optional resistive touchscreen calibration override (`touch_cal=rawLeft,rawRight,rawTop,rawBottom`) in
-  `bootmenu.conf`.
-- Static **armhf** executables (with no dynamic interpreter, e.g. `musl -static`) alongside armel, and explicit POSIX
-  `#!/bin/sh` launcher scripts via `exe=` in folder `app.ini` (defaulting `run_from=stick`; stray `.sh` files outside
-  `app.ini` remain ignored).
-- Opt-in `autostart=1` in `bootmenu.conf` to launch the default entry directly without showing the menu, returning to
-  the menu when the app exits or if no default entry resolves.
-- Opt-in `wait_official=0` in `bootmenu.conf` to skip `wait_for_official()` cold-boot waiting when desired (cold-boot
-  wait remains active by default on both SP-16 and DJS-1000).
-- Opt-in read-only HTTP status bridge (`http=1`, `http_port=8080` in `bootmenu.conf`, off by default) via BusyBox
-  `httpd` with automatic POSIX `nc` fallback (`X-Server: nc-fallback`), serving `index.html`, `/cgi-bin/status.cgi`,
-  `/cgi-bin/log.cgi`, and `/cgi-bin/fb0.cgi`, and keeping `eth0:16` up even when `ssh=0`.
+- Image builder validation for `--ssh-dropbear`: checks that the bundled Dropbear binary supports modern features
+  (`ed25519` keys and multi-key directory loading) and rejects outdated `v0.5x` builds early during packaging.
+- Hardware **POWER / STANDBY** button support in the menu: pressing the power button stops background services,
+  unmounts the USB stick cleanly, completes the unit's standby handshake, and powers off without restarting the
+  official software.
+- Rescue safe mode: placing an empty bypass file at the root of the USB stick skips the boot menu and leaves the
+  official software untouched.
+- Optional touchscreen calibration override in `bootmenu.conf` for units with shifted or worn resistive touch panels.
+- Support for standalone static ARM binaries alongside standard `armel` programs, plus folder apps powered by a shell
+  launcher script.
+- Opt-in autostart mode (`autostart=1` in `bootmenu.conf`) to launch the last-used app immediately without showing the
+  menu, returning to the menu if the app exits.
+- Opt-in cold-boot wait toggle (`wait_official=0` in `bootmenu.conf`) to skip waiting for the official software during
+  startup when desired (cold-boot waiting remains enabled by default on both SP-16 and DJS-1000).
+- Opt-in read-only browser status monitor (`http=1`, port `8080` by default, disabled out of the box) over
+  USB/Ethernet, serving live device status, recent logs, and a framebuffer preview even when SSH is disabled.
 
 ### Fixed
-- Stop and wait for the HTTP bridge (`stop_http`) before unmounting the USB stick in both standby routes (`rc=76` and
-  `rc=9`) so `:8080` never keeps the FAT32 mountpoint busy.
-- Rotate `bootmenu.log` to `bootmenu.prev.log` once per fresh boot session when a prior launcher session is present.
-- Stage `ctl update` uploads and unpacked embedded apps in the 128 MB `$STAGE/run` RAM disk instead of the small
-  `/tmp` filesystem.
-- Bind Dropbear explicitly to IPv4 (`0.0.0.0:<port>` when no address is given), scope SSH teardown to
-  `$STAGE/dropbear.pid`, and match `/proc/mounts` paths literally with `grep -qF`.
-- Fix POSIX `sh` / BusyBox `ash` multi-pattern key matching in `read_conf()` when `|`-separated patterns are passed.
+- Cleanly stop and wait for the browser status monitor before unmounting the USB stick in both power-off and app
+  standby routes so the FAT32 volume is never left busy.
+- Rotate `bootmenu.log` to `bootmenu.prev.log` once per fresh boot session when a log from a previous session exists.
+- Stage `ctl update` uploads and unpacked embedded apps in the larger RAM staging area instead of `/tmp` so larger
+  binaries fit reliably.
+- Improve Dropbear SSH reliability and cleanup: bind explicitly to IPv4, scope SSH teardown to the menu's own SSH
+  process, and use exact path matching when checking mounted filesystems.
+- Fix configuration parsing in `bootmenu.conf` when checking multiple key aliases under BusyBox `ash`.
 
 ### Changed
-- `launch_app()` executes `BM_SCRIPT=1` folder-app scripts under `/bin/sh` in both mount-namespace (`unshare -m`) and
-  global bind-mount modes.
-- Documentation sync across `README.md`, `USAGE.md`, `docs/usage.md`, and `docs/development.md` for `v1.3.0` checked
-  standby handoff (`rc=76` / `standby_unmount_stick()`), cold-boot `wait_official` / `official_wait_ms`, HTTP `:8080`
-  status bridge, modern Dropbear (`>= 2020.79` `-D` / `ed25519`) + `scp -O`, and `## Contributing` workflow.
+- Run folder-app launcher scripts through `/bin/sh` consistently across both isolated mount-namespace and fallback
+  mount modes.
+- Updated `README.md`, `USAGE.md`, `docs/usage.md`, and `docs/development.md` for standby handoff, cold-boot timing,
+  the browser status monitor, modern Dropbear SSH packaging, and contributor guidelines.
 
 ## [1.3.0] - 2026-11-29
 

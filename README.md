@@ -18,17 +18,17 @@ choose what the unit runs: its official software, or community software from the
 - **Built for the hardware.** It starts while the official software is still shutting down and draws on the GPU,
   so the menu is on screen quickly and reacts immediately to the SELECT encoder. Without a working GPU it draws on the CPU instead.
 - **Remembers your choice.** The last app you started becomes the default and starts on its own after a short
-  countdown (or immediately with `autostart=1`).
-- **Safe hardware controls & rescue mode.** Supports the physical **POWER/STANDBY** button handshake (`rc=9`),
-  the `v1.3.0` checked app standby handoff (`BOOTMENU_STANDBY_READY`, `rc=76`, clean FAT32 unmount), cold-boot wait
-  (`wait_official=1` / `official_wait_ms`), an `SP16_SAFE_MODE` / `bootmenu.disable` bypass file on the stick, and an
-  optional SSH (`ctl`) + read-only HTTP `:8080` status bridge for development.
+  countdown (or immediately if you enable autostart in [USAGE.md](USAGE.md)).
+- **Safe hardware controls & rescue mode.** Supports the physical **POWER / STANDBY** button and clean app standby
+  handoff so the USB stick is safely unmounted before power-off, waits cleanly for the official software during cold
+  boot, includes a rescue bypass file on the stick if you ever need to skip the menu, and offers optional Ethernet
+  SSH (`ctl`) plus a read-only browser status monitor (`:8080`) for development.
 
 ## Install
 
 1. Download `autoexec.bin` from the [latest release](https://github.com/labestiaroot/bootmenu/releases/latest) (or build from source below).
 2. Copy it to the root of a FAT32 USB stick, together with the software you want to run.
-3. Plug the stick into your **SP-16** or **DJS-1000** (cold boot waits for the official app by default via `wait_official=1`; hot-plugging after boot works as well).
+3. Plug the stick into your **SP-16** or **DJS-1000** (either before powering on or after the unit has booted).
 
 | Control | Action |
 |---|---|
@@ -39,15 +39,15 @@ choose what the unit runs: its official software, or community software from the
 | **POWER / STANDBY** | clean hardware shutdown |
 | Touch a row | start it |
 
-Full settings (`bootmenu.conf`, `autostart`, supervisor/guardian patterns, SSH `ctl`, HTTP `:8080`) are documented in
-**[USAGE.md](USAGE.md)** (mirrored in [docs/usage.md](docs/usage.md)).
+For all configuration options—autostart, touchscreen calibration, rescue safe mode, Ethernet SSH (`ctl`), and the
+read-only browser status monitor (`:8080`)—see **[USAGE.md](USAGE.md)** (also at [docs/usage.md](docs/usage.md)).
 
 ## Community software
 
-The menu lists every compatible program it finds in the stick's root folder or in `apps/`: 32-bit ARM **armel**
-(`glibc 2.13` or older), static **armhf** (`musl -static`, no `PT_INTERP`), encrypted `.enc` binaries, and folder apps
-with explicit POSIX `#!/bin/sh` launcher scripts (`exe=` in `app.ini`). Programs can show their own name, version,
-and icon. [docs/apps.md](docs/apps.md) and [USAGE.md](USAGE.md) explain how to package and configure apps.
+The menu lists every compatible program it finds in the stick's root folder or in `apps/`: standard 32-bit **armel**
+binaries, standalone static ARM binaries, encrypted `.enc` binaries, and folder apps with a shell launcher script.
+Programs can show their own name, version, and icon. See [docs/apps.md](docs/apps.md) and [USAGE.md](USAGE.md) for
+packaging details, ABI requirements, and configuration flags.
 
 ## Building
 
@@ -57,23 +57,19 @@ BOOTMENU_AES_KEY=... tools/build-image.py      # out/autoexec.bin
 ```
 
 The unit only accepts an image encrypted with its device key, which is **not** part of this repository. Releases
-are built by CI with the key stored as a secret. Development images using `--ssh-dropbear` require a modern `armel`
-Dropbear (`>= 2020.79`, e.g. `v2024.86`) supporting `-D` and `ed25519`—`tools/build-image.py` rejects legacy `v0.5x`
-builds during packaging. See [docs/development.md](docs/development.md) for tests, CI and releases.
+are built by CI with the key stored as a secret. See [docs/development.md](docs/development.md) for development image
+options (including SSH setup), local tests, CI, and releases.
 
 ## Contributing
 
-Contributions and pull requests are welcome:
+Contributions, bug reports, and pull requests are warmly welcome!
 
-1. Build and run the full test suite locally before opening a PR:
-   ```bash
-   tools/build.sh
-   tools/test-arm.sh
-   tools/test-launcher.sh
-   ```
-2. Keep documentation (`README.md`, `USAGE.md`, `docs/`) and `CHANGELOG.md` (`## [Unreleased]`) in sync with code changes.
-3. **Clean-room rule:** Never commit official firmware files, device AES keys (filenames or key bytes), private LAN
-   IPs, or local host paths. See [docs/development.md](docs/development.md) for layout and release details.
+1. Build and run the test suite locally before opening a PR (`tools/build.sh`, `tools/test-arm.sh`, and
+   `tools/test-launcher.sh`).
+2. Keep `README.md`, `USAGE.md`, `docs/`, and `CHANGELOG.md` (`## [Unreleased]`) updated when behavior or options
+   change.
+3. **Clean-room rule:** Never commit official firmware files, device keys, private LAN IP addresses, or local host
+   paths. See [docs/development.md](docs/development.md) for the full developer guide.
 
 ## License
 
