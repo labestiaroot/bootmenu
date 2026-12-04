@@ -7,6 +7,8 @@ All notable changes to this project are listed here. The format follows
 ## [Unreleased]
 
 ### Added
+- `tools/build-image.py`: preflight check on `--ssh-dropbear` rejecting legacy `v0.5x` Dropbear binaries or builds
+  lacking `-D <authorized_keys_dir>` / `ed25519` support early during image packaging.
 - Physical POWER button handling with Sub-MCU Standby ACK handshake (`rc=9`): pressing POWER/STANDBY exits the menu
   with `rc=9`, stops log flushing and the HTTP bridge before unmounting the stick cleanly, invokes `bootmenu --standby`,
   and falls back safely to `poweroff`/`halt` without restarting the official software.
@@ -38,6 +40,9 @@ All notable changes to this project are listed here. The format follows
 ### Changed
 - `launch_app()` executes `BM_SCRIPT=1` folder-app scripts under `/bin/sh` in both mount-namespace (`unshare -m`) and
   global bind-mount modes.
+- Documentation sync across `README.md`, `USAGE.md`, `docs/usage.md`, and `docs/development.md` for `v1.3.0` checked
+  standby handoff (`rc=76` / `standby_unmount_stick()`), cold-boot `wait_official` / `official_wait_ms`, HTTP `:8080`
+  status bridge, modern Dropbear (`>= 2020.79` `-D` / `ed25519`) + `scp -O`, and `## Contributing` workflow.
 
 ## [1.3.0] - 2026-11-29
 
