@@ -266,6 +266,151 @@ int close(int fd) {
 PRELOAD
   arm-linux-gnueabi-gcc -shared -fPIC -O2 -Wall -Werror --sysroot=/opt/sp16/sysroot -o /t/panel_preload.so /t/panel_preload.c -ldl
 
+  cat > /t/backlight_preload.c <<'"'"'BLPRELOAD'"'"'
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/sysmacros.h>
+#include <unistd.h>
+
+static int (*real_open)(const char *, int, ...);
+static int (*real_open64)(const char *, int, ...);
+static int (*real_fxstat)(int, int, struct stat *);
+static int (*real_fxstat64)(int, int, struct stat64 *);
+static int (*real_ioctl)(int, unsigned long, ...);
+static int (*real_close)(int);
+
+static int bl_fd = -1;
+static int ioctl_count = 0;
+
+static void bl_init(void) {
+    if (!real_open)     real_open     = dlsym(RTLD_NEXT, "open");
+    if (!real_open64)   real_open64   = dlsym(RTLD_NEXT, "open64");
+    if (!real_fxstat)   real_fxstat   = dlsym(RTLD_NEXT, "__fxstat");
+    if (!real_fxstat64) real_fxstat64 = dlsym(RTLD_NEXT, "__fxstat64");
+    if (!real_ioctl)    real_ioctl    = dlsym(RTLD_NEXT, "ioctl");
+    if (!real_close)    real_close    = dlsym(RTLD_NEXT, "close");
+}
+
+static void bl_log(const char *msg) {
+    const char *lp = getenv("BM_TEST_BL_LOG");
+    if (lp && *lp) {
+        FILE *f = fopen(lp, "a");
+        if (f) {
+            fputs(msg, f);
+            fclose(f);
+        }
+    }
+}
+
+static unsigned bl_env_u(const char *name, unsigned defv) {
+    const char *v = getenv(name);
+    if (!v || !*v) return defv;
+    return (unsigned)strtoul(v, NULL, 10);
+}
+
+static mode_t bl_env_mode(void) {
+    const char *m = getenv("BM_TEST_BL_MODE");
+    if (m && strcmp(m, "reg") == 0) return (mode_t)(S_IFREG | 0644);
+    return (mode_t)(S_IFCHR | 0666);
+}
+
+static int bl_handle_open(const char *path, int flags, mode_t mode, int use64) {
+    bl_init();
+    if (path && strcmp(path, "/dev/backlight") == 0) {
+        int fd = real_open("/dev/null", O_RDONLY);
+        if (fd >= 0) {
+            bl_fd = fd;
+            ioctl_count = 0;
+        }
+        return fd;
+    }
+    int (*fn)(const char *, int, ...) = use64 && real_open64 ? real_open64 : real_open;
+    if (flags & O_CREAT) return fn(path, flags, mode);
+    return fn(path, flags);
+}
+
+int open(const char *path, int flags, ...) {
+    mode_t mode = 0;
+    if (flags & O_CREAT) {
+        va_list ap;
+        va_start(ap, flags);
+        mode = (mode_t)va_arg(ap, int);
+        va_end(ap);
+    }
+    return bl_handle_open(path, flags, mode, 0);
+}
+
+int open64(const char *path, int flags, ...) {
+    mode_t mode = 0;
+    if (flags & O_CREAT) {
+        va_list ap;
+        va_start(ap, flags);
+        mode = (mode_t)va_arg(ap, int);
+        va_end(ap);
+    }
+    return bl_handle_open(path, flags, mode, 1);
+}
+
+int __fxstat(int ver, int fd, struct stat *st) {
+    bl_init();
+    if (bl_fd >= 0 && fd == bl_fd) {
+        memset(st, 0, sizeof *st);
+        st->st_mode = bl_env_mode();
+        st->st_rdev = makedev(bl_env_u("BM_TEST_BL_MAJOR", 156u), bl_env_u("BM_TEST_BL_MINOR", 0u));
+        return 0;
+    }
+    return real_fxstat(ver, fd, st);
+}
+
+int __fxstat64(int ver, int fd, struct stat64 *st) {
+    bl_init();
+    if (bl_fd >= 0 && fd == bl_fd) {
+        memset(st, 0, sizeof *st);
+        st->st_mode = bl_env_mode();
+        st->st_rdev = makedev(bl_env_u("BM_TEST_BL_MAJOR", 156u), bl_env_u("BM_TEST_BL_MINOR", 0u));
+        return 0;
+    }
+    return real_fxstat64(ver, fd, st);
+}
+
+int ioctl(int fd, unsigned long req, ...) {
+    bl_init();
+    va_list ap;
+    va_start(ap, req);
+    void *arg = va_arg(ap, void *);
+    va_end(ap);
+    if (bl_fd >= 0 && fd == bl_fd) {
+        char buf[128];
+        int lvl = arg ? *(const int *)arg : -1;
+        ioctl_count++;
+        snprintf(buf, sizeof buf, "IOCTL req=0x%08lx level=%d count=%d\n", req, lvl, ioctl_count);
+        bl_log(buf);
+        return 0;
+    }
+    return real_ioctl(fd, req, arg);
+}
+
+int close(int fd) {
+    bl_init();
+    if (bl_fd >= 0 && fd == bl_fd) {
+        char buf[64];
+        int cnt = ioctl_count;
+        bl_fd = -1;
+        snprintf(buf, sizeof buf, "CLOSE ioctl_count=%d\n", cnt);
+        bl_log(buf);
+    }
+    return real_close(fd);
+}
+BLPRELOAD
+  arm-linux-gnueabi-gcc -shared -fPIC -O2 -Wall -Wextra -Werror --sysroot=/opt/sp16/sysroot -o /t/backlight_preload.so /t/backlight_preload.c -ldl
+
   cat > /t/panel_unit.c <<'"'"'UNIT'"'"'
 #include "bm.h"
 #include <stdarg.h>
@@ -403,7 +548,61 @@ int main(void) {
     return fail;
 }
 UNIT
-  $cc -std=gnu99 -O2 -Wall -Wextra -Werror -I/work/src -o /t/panel-unit /t/panel_unit.c /work/src/panel.c /work/src/unit.c'
+  $cc -std=gnu99 -O2 -Wall -Wextra -Werror -I/work/src -o /t/panel-unit /t/panel_unit.c /work/src/panel.c /work/src/unit.c
+
+  cat > /t/x11_unit.c <<'"'"'X11UNIT'"'"'
+#include "bm.h"
+#include <stdio.h>
+#include <string.h>
+
+void bm_log(const char *fmt, ...) { (void)fmt; }
+double bm_now(void) { return 0.0; }
+
+static int fail = 0;
+
+static void check_case(const char *name, const char *cmd, size_t len, int want) {
+    int got = x11_cmdline_is_cursor_helper(cmd, len);
+    if (got != want) {
+        printf("FAIL x11-unit %s: got=%d want=%d\n", name, got, want);
+        fail = 1;
+    } else {
+        printf("PASS x11-unit %s (got=%d)\n", name, got);
+    }
+}
+
+int main(void) {
+    static const char c_other[]      = "/usr/bin/other\0--hide-cursor\0";
+    static const char c_mybm[]       = "mybootmenu\0--hide-cursor\0";
+    static const char c_extra_flag[] = "/tmp/bootmenu/bootmenu\0--hide-cursor-extra\0";
+    static const char c_version[]    = "/tmp/bootmenu/bootmenu\0--version\0";
+    static const char c_nonul_pad[]  = "bootmenu\0--hide-cursor-extra";
+    static const char c_fullpath[]   = "/tmp/bootmenu/bootmenu\0--hide-cursor\0";
+    static const char c_dash[]       = "bootmenu-armel\0--foo\0--hide-cursor\0";
+    static const char c_dot[]        = "bootmenu.bin\0--hide-cursor\0";
+    static const char c_dash_bare[]  = "bootmenu-\0--hide-cursor\0";
+    static const char c_dot_bare[]   = "bootmenu.\0--hide-cursor\0";
+    static const char c_slash[]      = "/\0--hide-cursor\0";
+    static const char c_empty0[]     = "\0--hide-cursor\0";
+
+    check_case("NULL len=0", NULL, 0, 0);
+    check_case("NULL len=16", NULL, 16, 0);
+    check_case("empty len=0", "", 0, 0);
+    check_case("other binary", c_other, sizeof(c_other) - 1, 0);
+    check_case("mybootmenu prefix", c_mybm, sizeof(c_mybm) - 1, 0);
+    check_case("--hide-cursor-extra", c_extra_flag, sizeof(c_extra_flag) - 1, 0);
+    check_case("--version flag", c_version, sizeof(c_version) - 1, 0);
+    check_case("non-NUL-terminated exact len=22", c_nonul_pad, 22, 1);
+    check_case("full path bootmenu --hide-cursor", c_fullpath, sizeof(c_fullpath) - 1, 1);
+    check_case("bootmenu-armel --foo --hide-cursor", c_dash, sizeof(c_dash) - 1, 1);
+    check_case("bootmenu.bin --hide-cursor", c_dot, sizeof(c_dot) - 1, 1);
+    check_case("bare bootmenu- rejected", c_dash_bare, sizeof(c_dash_bare) - 1, 0);
+    check_case("bare bootmenu. rejected", c_dot_bare, sizeof(c_dot_bare) - 1, 0);
+    check_case("slash-only argv0 rejected", c_slash, sizeof(c_slash) - 1, 0);
+    check_case("empty argv0 rejected", c_empty0, sizeof(c_empty0) - 1, 0);
+    return fail;
+}
+X11UNIT
+  $cc -std=gnu99 -O2 -Wall -Wextra -Werror -I/work/src -o /t/x11-unit /t/x11_unit.c /work/src/x11.c -ldl'
 
 # 2) encrypted with a throwaway key on the host
 echo "throwaway-test-key-not-for-any-unit" > "$t/test.key"
@@ -543,6 +742,51 @@ docker run --rm --user "$(id -u):$(id -g)" -v "$here":/work:ro -v "$t":/t "$imag
   check "--standby-ack logs completion" "standby ACK sent to $t/fake-panel" $t/standby_ok
   check "LD_PRELOAD verified Trap A+B+C and TX CRC" "^PRELOAD_PASS " $t/preload.log
   if QEMU_CPU=cortex-a9 qemu-arm -L /opt/sp16/sysroot $t/panel-unit; then echo "PASS panel-unit"; else echo "FAIL panel-unit"; fail=1; fi
+
+  # Test H1: Backlight fstat() 156:0 vs 155:0 (/dev/din_midi) and S_IFREG guard (INV-MS-BL)
+  rm -f $t/bl_h1_ok.log
+  rc=0
+  QEMU_CPU=cortex-a9 qemu-arm -E LD_PRELOAD=$t/backlight_preload.so \
+    -E BM_TEST_BL_MODE=chr -E BM_TEST_BL_MAJOR=156 -E BM_TEST_BL_MINOR=0 -E BM_TEST_BL_LOG=$t/bl_h1_ok.log \
+    -L /opt/sp16/sysroot /work/out/bootmenu --wake-backlight --settings $t/settings.dat 2> $t/bl_h1_ok.err || rc=$?
+  [ $rc -eq 0 ] && echo "PASS H1 (156:0 chr) --wake-backlight returns rc=0" || { echo "FAIL H1 (156:0 chr): rc=$rc"; cat $t/bl_h1_ok.err; fail=1; }
+  check "H1 (156:0 chr) logs LCD BRIGHTNESS level 248" "LCD BRIGHTNESS 5 -> level 248" $t/bl_h1_ok.err
+  check "H1 (156:0 chr) invoked ioctl 0x40047000 with level 248" "^IOCTL req=0x40047000 level=248 count=1$" $t/bl_h1_ok.log
+  check "H1 (156:0 chr) closed with ioctl_count=1" "^CLOSE ioctl_count=1$" $t/bl_h1_ok.log
+
+  rm -f $t/bl_h1_midi.log
+  rc=0
+  QEMU_CPU=cortex-a9 qemu-arm -E LD_PRELOAD=$t/backlight_preload.so \
+    -E BM_TEST_BL_MODE=chr -E BM_TEST_BL_MAJOR=155 -E BM_TEST_BL_MINOR=0 -E BM_TEST_BL_LOG=$t/bl_h1_midi.log \
+    -L /opt/sp16/sysroot /work/out/bootmenu --wake-backlight --settings $t/settings.dat 2> $t/bl_h1_midi.err || rc=$?
+  [ $rc -eq 8 ] && echo "PASS H1 (155:0 chr /dev/din_midi) returns rc=8" || { echo "FAIL H1 (155:0 chr): rc=$rc"; cat $t/bl_h1_midi.err; fail=1; }
+  check "H1 (155:0 chr) refuses ioctl" "refusing ioctl" $t/bl_h1_midi.err
+  check "H1 (155:0 chr) closed with ioctl_count=0" "^CLOSE ioctl_count=0$" $t/bl_h1_midi.log
+  if grep -q "^IOCTL " $t/bl_h1_midi.log; then echo "FAIL H1 (155:0 chr) invoked ioctl"; cat $t/bl_h1_midi.log; fail=1
+  else echo "PASS H1 (155:0 chr) zero ioctl calls"; fi
+
+  rm -f $t/bl_h1_minor.log
+  rc=0
+  QEMU_CPU=cortex-a9 qemu-arm -E LD_PRELOAD=$t/backlight_preload.so \
+    -E BM_TEST_BL_MODE=chr -E BM_TEST_BL_MAJOR=156 -E BM_TEST_BL_MINOR=1 -E BM_TEST_BL_LOG=$t/bl_h1_minor.log \
+    -L /opt/sp16/sysroot /work/out/bootmenu --wake-backlight --settings $t/settings.dat 2> $t/bl_h1_minor.err || rc=$?
+  [ $rc -eq 8 ] && echo "PASS H1 (156:1 chr wrong minor) returns rc=8" || { echo "FAIL H1 (156:1 chr): rc=$rc"; cat $t/bl_h1_minor.err; fail=1; }
+  check "H1 (156:1 chr) refuses ioctl" "refusing ioctl" $t/bl_h1_minor.err
+  check "H1 (156:1 chr) closed with ioctl_count=0" "^CLOSE ioctl_count=0$" $t/bl_h1_minor.log
+
+  rm -f $t/bl_h1_reg.log
+  rc=0
+  QEMU_CPU=cortex-a9 qemu-arm -E LD_PRELOAD=$t/backlight_preload.so \
+    -E BM_TEST_BL_MODE=reg -E BM_TEST_BL_MAJOR=156 -E BM_TEST_BL_MINOR=0 -E BM_TEST_BL_LOG=$t/bl_h1_reg.log \
+    -L /opt/sp16/sysroot /work/out/bootmenu --wake-backlight --settings $t/settings.dat 2> $t/bl_h1_reg.err || rc=$?
+  [ $rc -eq 8 ] && echo "PASS H1 (S_IFREG regular file) returns rc=8" || { echo "FAIL H1 (S_IFREG): rc=$rc"; cat $t/bl_h1_reg.err; fail=1; }
+  check "H1 (S_IFREG) refuses ioctl" "refusing ioctl" $t/bl_h1_reg.err
+  check "H1 (S_IFREG) closed with ioctl_count=0" "^CLOSE ioctl_count=0$" $t/bl_h1_reg.log
+  if grep -q "^IOCTL " $t/bl_h1_reg.log; then echo "FAIL H1 (S_IFREG) invoked ioctl"; cat $t/bl_h1_reg.log; fail=1
+  else echo "PASS H1 (S_IFREG) zero ioctl calls"; fi
+
+  # Test H3: x11_cmdline_is_cursor_helper() ARM unit test
+  if QEMU_CPU=cortex-a9 qemu-arm -L /opt/sp16/sysroot $t/x11-unit; then echo "PASS x11-unit"; else echo "FAIL x11-unit"; fail=1; fi
   echo "touch_cal=100,120,50,60" > $t/stick/bootmenu.conf
   run --stick $t/stick --key $t/test.key --list > /dev/null 2> $t/cal_bad
   check "invalid touch_cal logs warning" "ignoring invalid touch_cal" $t/cal_bad

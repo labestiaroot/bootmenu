@@ -33,6 +33,14 @@ All notable changes to this project are listed here. The format follows
 - Improve Dropbear SSH reliability and cleanup: bind explicitly to IPv4, scope SSH teardown to the menu's own SSH
   process, and use exact path matching when checking mounted filesystems.
 - Fix configuration parsing in `bootmenu.conf` when checking multiple key aliases under BusyBox `ash`.
+- Verify `/dev/backlight` identity (major:minor `156:0`) via `fstat()` before issuing the brightness `ioctl`, so the
+  command can never collide with `/dev/din_midi` (`155:0`).
+- Tighten `--hide-cursor` process discovery with bounded `NUL`-delimited `/proc` command-line matching on both the
+  bootmenu executable name and the exact `--hide-cursor` argument.
+- Harden `ctl update` with atomic USB staging plus read-back checksum verification (`sha256sum`, `md5sum`, or `cksum`
+  fallback) before replacing the target binary, leaving the original intact when verification fails.
+- Resolve the ShellCheck `SC2034` warning on `FAITHFUL_RESTART` in `image/launcher.sh` so all shell scripts pass
+  `shellcheck -S warning` cleanly.
 
 ### Changed
 - Run folder-app launcher scripts through `/bin/sh` consistently across both isolated mount-namespace and fallback
