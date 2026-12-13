@@ -115,7 +115,7 @@ fi
 
   # The unit (SP-16 or DJS-1000: the official application that is installed), for the runner and ctl.
   "$STAGE/bin/bootmenu" --unit-info > "$STAGE/unit.sh" 2>/dev/null || rm -f "$STAGE/unit.sh"
-  OFFICIAL_COMM=EP085_Main_R; FAITHFUL_RESTART=0
+  OFFICIAL_COMM=EP085_Main_R
   [ -f "$STAGE/unit.sh" ] && . "$STAGE/unit.sh"
   echo "autoexec.sh: unit ${UNIT_NAME:-unknown}, official application $OFFICIAL_COMM"
 
@@ -1340,6 +1340,19 @@ request() {
 }
 
 last_id() { l=$(cat "$USB/bootmenu.last" 2>/dev/null); echo "${l%@*}"; }
+checksum_file() {
+  _cf_out=""
+  if command -v sha256sum >/dev/null 2>&1; then
+    _cf_out=$(sha256sum "$1" 2>/dev/null) || return 1
+  elif command -v md5sum >/dev/null 2>&1; then
+    _cf_out=$(md5sum "$1" 2>/dev/null) || return 1
+  elif command -v cksum >/dev/null 2>&1; then
+    _cf_out=$(cksum "$1" 2>/dev/null) || return 1
+  else
+    return 1
+  fi
+  printf '%s\n' "$_cf_out" | { read -r _cf_sum _; printf '%s\n' "$_cf_sum"; }
+}
 
 case "${1:-help}" in
   status)
@@ -1376,14 +1389,28 @@ case "${1:-help}" in
     # Where the stick copy lives: the app's own file when it is on the stick, else a new file beside autoexec.bin.
     target="$USB/$id"
     if "$STAGE/bin/bootmenu" --stick "$USB" --embedded "$STAGE/apps" --resolve "$id@stick" --out "$STAGE/update.choice" 2>/dev/null; then
-      target=$(sed -n "s/^BM_EXE='\(.*\)'$/\1/p" "$STAGE/update.choice")
+      resolved=$(sed -n "s/^BM_EXE='\(.*\)'$/\1/p" "$STAGE/update.choice")
+      [ -n "$resolved" ] && target="$resolved"
     fi
     rm -f "$STAGE/update.choice"
     echo "ctl: received $size bytes -> $target"
-    if ! { cp "$new" "$target.new" && mv -f "$target.new" "$target"; }; then
-      rm -f "$new" "$target.new"; die "could not write $target"
+    s1=$(checksum_file "$new") || s1=""
+    if [ -z "$s1" ]; then
+      rm -f "$new"; die "verify failed for $target, original kept"
     fi
-    chmod 0755 "$target" 2>/dev/null # (FAT has no modes; elsewhere run_from=stick needs it)
+    tmp="$target.new.$$"
+    if ! cat "$new" > "$tmp"; then
+      rm -f "$new" "$tmp"; die "could not write $target"
+    fi
+    sync
+    s2=$(checksum_file "$tmp") || s2=""
+    if ! { [ -n "$s1" ] && [ "$s1" = "$s2" ]; }; then
+      rm -f "$new" "$tmp"; die "verify failed for $target, original kept"
+    fi
+    if ! mv -f "$tmp" "$target"; then
+      rm -f "$new" "$tmp"; die "could not write $target"
+    fi
+    chmod 0755 "$target" 2>/dev/null || true # (FAT has no modes; elsewhere run_from=stick needs it)
     rm -f "$new"; sync
     request run "$id@stick"
     ;;

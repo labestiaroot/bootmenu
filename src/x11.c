@@ -150,6 +150,41 @@ static int process_server(long pid, char *out, size_t n) {
     return 0;
 }
 
+/* Pure, bounded check for a --hide-cursor helper cmdline: NUL-delimited argv tokens in [cmd, cmd + len).
+ * argv[0]'s basename must be exactly bootmenu, or bootmenu- or bootmenu. prefixed (an unrelated binary like foo or mybootmenu
+ * is rejected), and at least one later token must be exactly --hide-cursor. Never reads past cmd + len. */
+int x11_cmdline_is_cursor_helper(const char *cmd, size_t len) {
+    const char *arg0, *base;
+    size_t off, tlen, blen, i;
+    int argv0_ok, found;
+
+    if (!cmd || len == 0) return 0;
+    off = 0;
+    tlen = strnlen(cmd + off, len - off);
+    if (tlen == 0) return 0;
+    arg0 = cmd + off;
+    base = arg0;
+    for (i = 0; i < tlen; i++)
+        if (arg0[i] == '/') base = arg0 + i + 1;
+    blen = (size_t)((arg0 + tlen) - base);
+    argv0_ok = 0;
+    if (blen == 8 && memcmp(base, "bootmenu", 8) == 0)
+        argv0_ok = 1;
+    else if (blen > 9 && memcmp(base, "bootmenu-", 9) == 0)
+        argv0_ok = 1;
+    else if (blen > 9 && memcmp(base, "bootmenu.", 9) == 0)
+        argv0_ok = 1;
+    if (!argv0_ok) return 0;
+    off += tlen + 1;
+    found = 0;
+    while (off < len) {
+        size_t tl = strnlen(cmd + off, len - off);
+        if (tl == 13 && memcmp(cmd + off, "--hide-cursor", 13) == 0) found = 1;
+        off += tl + 1;
+    }
+    return found;
+}
+
 /* A helper of an earlier session on the same X server (the stick pulled and put back within its session's 30 s grace)
  * would give the cursor back over this one: it is stopped first, and waited for (2 s at most), so its restore comes
  * before the hiding here. This one is connected by then, so the server does not start over in between. Helpers on
@@ -162,7 +197,7 @@ static void stop_older_helpers(void) {
     pid_t self = getpid(), older[8];
     int n = 0;
     struct dirent *e;
-    while ((e = readdir(d)) && n < 8) {
+    while ((e = readdir(d))) {
         char *end;
         long pid = strtol(e->d_name, &end, 10);
         if (*end || pid <= 0 || pid == self) continue;
@@ -172,12 +207,9 @@ static void stop_older_helpers(void) {
         if (!f) continue;
         size_t len = fread(cmd, 1, sizeof cmd - 1, f);
         fclose(f);
-        int helper = 0;
-        for (size_t i = 0; i < len; i += strlen(cmd + i) + 1) {
-            cmd[len] = 0;
-            if (!strcmp(cmd + i, "--hide-cursor")) helper = 1;
-        }
-        if (!helper || process_server(pid, theirs, sizeof theirs) != 0 || strcmp(theirs, mine)) continue;
+        if (!x11_cmdline_is_cursor_helper(cmd, len)) continue;
+        if (process_server(pid, theirs, sizeof theirs) != 0 || strcmp(theirs, mine)) continue;
+        if (n >= (int)(sizeof older / sizeof older[0])) continue;
         if (kill((pid_t)pid, SIGTERM) == 0) older[n++] = (pid_t)pid;
     }
     closedir(d);

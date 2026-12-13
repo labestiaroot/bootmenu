@@ -211,6 +211,51 @@ check "updated app ran from RAM" "hello2: copied to RAM" $L
 [ -x /tmp/bootmenu/run/hello2.bin ] && echo "PASS updated app cached in /tmp/bootmenu/run" || { echo "FAIL /tmp/bootmenu/run/hello2.bin missing"; fail=1; }
 if ls /tmp/bootmenu/run/update.* >/dev/null 2>&1; then echo "FAIL leftover update.* in /tmp/bootmenu/run"; fail=1
 else echo "PASS ctl update staged cleanly in /tmp/bootmenu/run"; fi
+if ls $S/*.new.* >/dev/null 2>&1; then echo "FAIL H4 leftover *.new.* on stick after happy-path ctl update"; fail=1
+else echo "PASS H4 ctl update happy path left zero *.new.* files on stick"; fi
+
+echo "--- H4: ctl update atomic + read-back checksum failure injection"
+h4_sha256() {
+  if [ -x "$B/sha256sum" ]; then
+    "$B/sha256sum" "$1" | awk '{print $1}'
+  else
+    /usr/bin/python3 - "$1" <<'PY'
+import hashlib, sys
+print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())
+PY
+  fi
+}
+orig_h4_sha=$(h4_sha256 "$S/hello2")
+new_h4_sha=$(h4_sha256 /work/apps/crashy)
+rm -rf /tmp/badsum-bin /tmp/update_bad.out
+mkdir -p /tmp/badsum-bin
+for _sum in sha256sum md5sum cksum; do
+  [ -x "$B/$_sum" ] || continue
+  cat > "/tmp/badsum-bin/$_sum" <<SUMW
+#!/bin/sh
+case "\$1" in
+  *.new.*) echo "0000000000000000000000000000000000000000000000000000000000000000  \$1"; exit 0 ;;
+esac
+exec $B/$_sum "\$@"
+SUMW
+  chmod 0755 "/tmp/badsum-bin/$_sum"
+done
+rc_h4=0
+PATH="/tmp/badsum-bin:$PATH" "$CTL" update hello2 < /work/apps/crashy > /tmp/update_bad.out 2>&1 || rc_h4=$?
+[ "$rc_h4" -ne 0 ] && echo "PASS H4 ctl update exited non-zero on checksum mismatch (rc=$rc_h4)" \
+  || { echo "FAIL H4 ctl update succeeded despite checksum mismatch"; cat /tmp/update_bad.out; fail=1; }
+check "H4 ctl update reported verify failed" "verify failed" /tmp/update_bad.out
+if ls $S/*.new.* >/dev/null 2>&1; then echo "FAIL H4 leftover *.new.* on stick after failed ctl update"; fail=1
+else echo "PASS H4 zero *.new.* files on stick after failed ctl update"; fi
+if ls /tmp/bootmenu/run/update.* >/dev/null 2>&1; then echo "FAIL H4 leftover update.* in RAM after failed ctl update"; fail=1
+else echo "PASS H4 zero update.* files in RAM after failed ctl update"; fi
+after_h4_sha=$(h4_sha256 "$S/hello2")
+if [ -n "$orig_h4_sha" ] && [ "$orig_h4_sha" = "$after_h4_sha" ] && [ "$orig_h4_sha" != "$new_h4_sha" ]; then
+  echo "PASS H4 original stick binary preserved byte-for-byte (sha256=$orig_h4_sha)"
+else
+  echo "FAIL H4 stick binary SHA-256 changed (before=$orig_h4_sha after=$after_h4_sha new=$new_h4_sha)"; fail=1
+fi
+rm -rf /tmp/badsum-bin /tmp/update_bad.out /tmp/hello.new
 
 echo "--- an encrypted app"
 sh $CTL run secret

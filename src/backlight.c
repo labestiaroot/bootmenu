@@ -17,9 +17,13 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <unistd.h>
 
 #define BL_IOC_SET 0x40047000UL /* _IOW('p', 0, int) */
+#define BL_DEV_MAJOR 156u
+#define BL_DEV_MINOR 0u
 #define SETTINGS_MAGIC 0x2a7b9e8fu
 #define SETTINGS_RECORD 0x8c
 #define SETTING_LCD_BRIGHTNESS 5
@@ -55,6 +59,19 @@ int backlight_wake(const char *settings, char *info, size_t infolen) {
     if (fd < 0) {
         snprintf(info, infolen, "backlight: LCD BRIGHTNESS %d -> level %d, but no " BM_BACKLIGHT " (%s)", step, level,
                  strerror(errno));
+        return -1;
+    }
+    struct stat st;
+    if (fstat(fd, &st) != 0) {
+        int fstat_err = errno;
+        close(fd);
+        snprintf(info, infolen, "backlight: refusing ioctl: fstat failed (expected 156:0): %s", strerror(fstat_err));
+        return -1;
+    }
+    if (!S_ISCHR(st.st_mode) || (unsigned)major(st.st_rdev) != BL_DEV_MAJOR ||
+        (unsigned)minor(st.st_rdev) != BL_DEV_MINOR) {
+        close(fd);
+        snprintf(info, infolen, "backlight: refusing ioctl: unexpected device (expected 156:0)");
         return -1;
     }
     int rc = ioctl(fd, BL_IOC_SET, &level);
